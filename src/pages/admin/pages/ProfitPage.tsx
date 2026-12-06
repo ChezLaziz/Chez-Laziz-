@@ -199,7 +199,8 @@ function ProfitBoard({
     )
   }
 
-  const { report, settings, entries, advice } = q.data
+  const { report, settings, entries, advice, catalog } = q.data
+  const save = (patch: SettingsPatch) => saveSettings.mutate({ token, unlock, settings: { ...settings, ...patch } })
 
   return (
     <div className="space-y-4">
@@ -228,10 +229,18 @@ function ProfitBoard({
             settings={settings}
             saving={saveSettings.isPending}
             saved={saveSettings.isSuccess}
-            onSave={(st) => saveSettings.mutate({ token, unlock, settings: st })}
+            onSave={save}
           />
         </div>
       </div>
+      <CostsCard
+        key={`costs-${JSON.stringify(settings.productCosts)}-${JSON.stringify(settings.excludedProductIds)}`}
+        catalog={catalog}
+        settings={settings}
+        saving={saveSettings.isPending}
+        saved={saveSettings.isSuccess}
+        onSave={save}
+      />
     </div>
   )
 }
@@ -387,7 +396,7 @@ function Statement({ report }: { report: ProfitReport }) {
         <p className="mt-3 rounded-lg bg-[#fbf6ee] px-3 py-2 text-[12.5px] leading-snug text-ink/70">
           Pour compléter le calcul, il manque {missing.map((m) => MISSING_LABELS[m]).join(', ')}.
           {missing.includes('cout_produit') &&
-            ' Le coût des makroudh se saisit par produit (page Produits, coût au kilo) ou en hypothèse % ci-contre.'}
+            ' Le coût des makroudh se saisit plus bas, dans « Coût matière au kilo ».'}
         </p>
       )}
       {report.adSpend.uncoveredDays > 0 && !report.adSpend.nothingEntered && (
@@ -522,6 +531,14 @@ function AdSpendCard({
 
 /* ------------------------------ Réglages ------------------------------ */
 
+type SettingsPatch = Partial<ProfitSettings>
+
+/** Valeur enregistrée, sinon la valeur donnée par Amine le 6 déc. 2026 —
+ * pré-remplie dans le formulaire seulement : rien n'est compté tant que
+ * personne n'a cliqué sur « Enregistrer ». Pas de coût de makroudh ici :
+ * ce fichier part dans le site public, les coûts restent en base. */
+const orDefault = (m: number | null, d: string) => (m === null ? d : millimesToDt(m))
+
 function SettingsCard({
   settings,
   saving,
@@ -531,15 +548,19 @@ function SettingsCard({
   settings: ProfitSettings
   saving: boolean
   saved: boolean
-  onSave: (s: ProfitSettings) => void
+  onSave: (s: SettingsPatch) => void
 }) {
   const fromSettings = () => ({
     rate: settings.aedToTndMillimes === null ? '' : String(settings.aedToTndMillimes / 1000).replace('.', ','),
-    tpe: millimesToDt(settings.carrierFeeMillimes.tpe),
-    jetpack: millimesToDt(settings.carrierFeeMillimes.jetpack),
-    autre: millimesToDt(settings.carrierFeeMillimes.autre),
-    retour: millimesToDt(settings.returnFeeMillimes),
-    emballage: millimesToDt(settings.packagingPerOrderMillimes),
+    tpe: orDefault(settings.carrierFeeMillimes.tpe, '8'),
+    jetpack: orDefault(settings.carrierFeeMillimes.jetpack, '8'),
+    autre: orDefault(settings.carrierFeeMillimes.autre, '8'),
+    retour: orDefault(settings.returnFeeMillimes, '8'),
+    box1kg: orDefault(settings.packaging.box1kg, '0,2'),
+    box500g: orDefault(settings.packaging.box500g, '0,15'),
+    sticker: orDefault(settings.packaging.sticker, '0,35'),
+    bag: orDefault(settings.packaging.bag, '0,045'),
+    outerBag: orDefault(settings.packaging.outerBag, '0,1'),
     hypothese:
       settings.costRateHypothesis === null ? '' : String(Math.round(settings.costRateHypothesis * 1000) / 10).replace('.', ','),
   })
@@ -564,21 +585,29 @@ function SettingsCard({
   )
 
   const hyp = f.hypothese.trim() === '' ? null : Number(f.hypothese.replace(',', '.')) / 100
+  const unsaved = settings.returnFeeMillimes === null
 
   return (
     <Card title="Hypothèses" hint="Laisser vide = inconnu (jamais compté à 0). Taper 0 si c'est gratuit.">
       <div className="grid grid-cols-2 gap-2">
         {field('rate', '1 AED vaut', '0,81', 'DT')}
-        {field('emballage', 'Emballage / commande', '1,5', 'DT')}
-        {field('tpe', 'Team Parcel / colis', '6', 'DT')}
-        {field('jetpack', 'Jetpack / colis', '7', 'DT')}
-        {field('autre', 'Sans transporteur', '0', 'DT')}
         {field('retour', 'Colis retourné', '8', 'DT')}
-        <div className="col-span-2">{field('hypothese', 'Makroudh sans coût saisi : % du prix', '40', '%')}</div>
+        {field('tpe', 'Team Parcel / colis', '8', 'DT')}
+        {field('jetpack', 'Jetpack / colis', '8', 'DT')}
+        {field('autre', 'Sans transporteur', '8', 'DT')}
+        <span />
+        {field('box1kg', 'Boîte 1 kg', '0,2', 'DT')}
+        {field('box500g', 'Boîte 500 g', '0,15', 'DT')}
+        {field('sticker', 'Sticker / boîte', '0,35', 'DT')}
+        {field('bag', 'Sachet intérieur / boîte', '0,045', 'DT')}
+        {field('outerBag', 'Sac extérieur / boîte', '0,1', 'DT')}
+        <span />
+        <div className="col-span-2">{field('hypothese', 'Makroudh sans coût saisi : % du prix', '', '%')}</div>
       </div>
       <p className="mt-2 text-[11.5px] leading-snug text-ink/45">
-        Transporteur = ce qu'il garde réellement par colis livré, pas les 8 DT payés par le client.
-        L'hypothèse % ne sert que pour les produits sans coût au kilo, et le résultat est alors marqué estimé.
+        Le client paie les 8 DT de livraison au transporteur : ils entrent et sortent, la boutique ne paie que
+        les retours. Les boîtes se comptent sur le poids commandé (2,5 kg = 2 boîtes de 1 kg + 1 de 500 g ;
+        un pack = une boîte de 500 g par saveur), chacune avec son sticker, son sachet intérieur et son sac extérieur.
       </p>
       <div className="mt-3 flex items-center gap-3">
         <button
@@ -593,13 +622,116 @@ function SettingsCard({
                 autre: dtToMillimes(f.autre),
               },
               returnFeeMillimes: dtToMillimes(f.retour),
-              packagingPerOrderMillimes: dtToMillimes(f.emballage),
+              packaging: {
+                box1kg: dtToMillimes(f.box1kg),
+                box500g: dtToMillimes(f.box500g),
+                sticker: dtToMillimes(f.sticker),
+                bag: dtToMillimes(f.bag),
+                outerBag: dtToMillimes(f.outerBag),
+              },
               costRateHypothesis: hyp !== null && Number.isFinite(hyp) ? hyp : null,
             })
           }
         >
           Enregistrer
         </button>
+        {unsaved && !saved && <span className="text-[12px] text-[#9a5b12]">Pré-rempli, pas encore enregistré</span>}
+        {saved && !saving && <span className="text-[12px] text-[#1d6b47]">Enregistré</span>}
+      </div>
+    </Card>
+  )
+}
+
+/* ------------------------------ Coûts matière ------------------------------ */
+
+type CatalogItem = { id: number; name: string; priceMillimes: number; excluded: boolean }
+
+function CostsCard({
+  catalog,
+  settings,
+  saving,
+  saved,
+  onSave,
+}: {
+  catalog: CatalogItem[]
+  settings: ProfitSettings
+  saving: boolean
+  saved: boolean
+  onSave: (s: SettingsPatch) => void
+}) {
+  const [costs, setCosts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(catalog.map((p) => [String(p.id), millimesToDt(settings.productCosts[String(p.id)] ?? null)])),
+  )
+  const [excluded, setExcluded] = useState<Set<number>>(() => new Set(catalog.filter((p) => p.excluded).map((p) => p.id)))
+  const missing = catalog.filter((p) => !excluded.has(p.id) && (costs[String(p.id)] ?? '').trim() === '')
+
+  return (
+    <Card
+      title="Coût matière au kilo"
+      hint="Visible seulement ici, derrière le code. Cochez « hors bénéfice » pour un produit vendu pour quelqu'un d'autre."
+    >
+      <table className="w-full text-[13px] tabular-nums">
+        <thead>
+          <tr className="text-left text-[11.5px] uppercase tracking-wide text-ink/45">
+            <th className="pb-2 font-medium">Produit</th>
+            <th className="pb-2 text-right font-medium">Vente/kg</th>
+            <th className="pb-2 pl-3 font-medium">Coût/kg</th>
+            <th className="pb-2 text-center font-medium">Hors bénéfice</th>
+          </tr>
+        </thead>
+        <tbody>
+          {catalog.map((p) => {
+            const off = excluded.has(p.id)
+            return (
+              <tr key={p.id} className={`border-t border-[#f0ece6] ${off ? 'text-ink/35' : ''}`}>
+                <td className="py-1.5 pr-2">{p.name}</td>
+                <td className="py-1.5 text-right">{moneyDT(p.priceMillimes)}</td>
+                <td className="py-1.5 pl-3">
+                  <input
+                    inputMode="decimal"
+                    disabled={off}
+                    className="w-[80px] rounded-md border border-[#e2dcd4] bg-white px-2 py-1 text-[13px] text-ink tabular-nums outline-none focus:border-ink/40 disabled:opacity-40"
+                    value={costs[String(p.id)] ?? ''}
+                    onChange={(e) => setCosts({ ...costs, [String(p.id)]: e.target.value })}
+                  />
+                </td>
+                <td className="py-1.5 text-center">
+                  <input
+                    type="checkbox"
+                    checked={off}
+                    onChange={(e) => {
+                      const next = new Set(excluded)
+                      if (e.target.checked) next.add(p.id)
+                      else next.delete(p.id)
+                      setExcluded(next)
+                    }}
+                  />
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button
+          className={BTN}
+          disabled={saving}
+          onClick={() => {
+            const productCosts: Record<string, number> = {}
+            for (const [id, v] of Object.entries(costs)) {
+              const m = dtToMillimes(v)
+              if (m !== null) productCosts[id] = m
+            }
+            onSave({ productCosts, excludedProductIds: Array.from(excluded) })
+          }}
+        >
+          Enregistrer les coûts
+        </button>
+        {missing.length > 0 && (
+          <span className="text-[12px] text-[#9a5b12]">
+            {missing.length} produit{s(missing.length)} sans coût : {missing.map((p) => p.name).join(', ')}
+          </span>
+        )}
         {saved && !saving && <span className="text-[12px] text-[#1d6b47]">Enregistré</span>}
       </div>
     </Card>

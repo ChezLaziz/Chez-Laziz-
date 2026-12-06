@@ -28,8 +28,25 @@ export type ProfitSettings = {
   carrierFeeMillimes: { tpe: number | null; jetpack: number | null; autre: number | null };
   /** Ce que coûte un colis RETOURNÉ (refusé à la porte), tout compris. */
   returnFeeMillimes: number | null;
-  /** Boîte, sac, étiquette, par commande expédiée. */
-  packagingPerOrderMillimes: number | null;
+  /** Prix d'une boîte de 1 kg, d'une boîte de 500 g, et de ce qui va avec
+   * CHAQUE boîte : un sticker et un sachet plastique à l'intérieur. Le
+   * nombre de boîtes se déduit des poids commandés. */
+  packaging: {
+    box1kg: number | null;
+    box500g: number | null;
+    sticker: number | null;
+    bag: number | null;
+    /** Sac plastique extérieur, mis autour de la boîte fermée. */
+    outerBag: number | null;
+  };
+  /** Coût matière au kilo, par identifiant de produit. Gardé ICI, derrière
+   * le verrou, et pas dans la fiche produit : la liste publique des
+   * produits renvoie toute la fiche, n'importe qui la lirait. */
+  productCosts: Record<string, number>;
+  /** Produits vendus pour quelqu'un d'autre (la sœur du chef) : ni leurs
+   * ventes ni leurs coûts n'entrent dans le bénéfice. null = jamais réglé,
+   * on applique alors DEFAULT_EXCLUDED_NAMES. */
+  excludedProductIds: number[] | null;
   /** Hypothèse « le coût des makroudh vaut X % du prix de vente », entre 0
    * et 1. Ne sert que pour les ventes dont le produit n'a pas de coût au kilo
    * dans le catalogue. null = pas d'hypothèse. */
@@ -40,9 +57,22 @@ export const EMPTY_PROFIT_SETTINGS: ProfitSettings = {
   aedToTndMillimes: null,
   carrierFeeMillimes: { tpe: null, jetpack: null, autre: null },
   returnFeeMillimes: null,
-  packagingPerOrderMillimes: null,
+  packaging: { box1kg: null, box500g: null, sticker: null, bag: null, outerBag: null },
+  productCosts: {},
+  excludedProductIds: null,
   costRateHypothesis: null,
 };
+
+/** Les produits de la sœur du chef, exclus tant que personne n'a réglé la
+ * liste à la main. */
+export const DEFAULT_EXCLUDED_NAMES = ["Zouza caramel", "youyou", "PACK zouzza"];
+
+/** Boîtes pour un poids donné : des boîtes de 1 kg, plus une de 500 g s'il
+ * reste un demi-kilo. 2,5 kg = 2 × 1 kg + 1 × 500 g. */
+export function boxesFor(weightKg: number): { box1kg: number; box500g: number } {
+  const halves = Math.round(weightKg * 2);
+  return { box1kg: Math.floor(halves / 2), box500g: halves % 2 };
+}
 
 /** Une dépense pub saisie telle qu'Ads Manager la donne : un montant sur
  * une plage de jours. `amountCents` en centièmes de la devise (fils pour
@@ -92,7 +122,19 @@ export function parseProfitSettings(raw: string | null): ProfitSettings {
         autre: num(v.carrierFeeMillimes?.autre),
       },
       returnFeeMillimes: num(v.returnFeeMillimes),
-      packagingPerOrderMillimes: num(v.packagingPerOrderMillimes),
+      packaging: {
+        box1kg: num(v.packaging?.box1kg),
+        box500g: num(v.packaging?.box500g),
+        sticker: num(v.packaging?.sticker),
+        bag: num(v.packaging?.bag),
+        outerBag: num(v.packaging?.outerBag),
+      },
+      productCosts: Object.fromEntries(
+        Object.entries(v.productCosts ?? {}).filter(([, c]) => num(c) !== null),
+      ) as Record<string, number>,
+      excludedProductIds: Array.isArray(v.excludedProductIds)
+        ? v.excludedProductIds.filter((x): x is number => typeof x === "number")
+        : null,
       costRateHypothesis: rate !== null && rate <= 1 ? rate : null,
     };
   } catch {
@@ -122,6 +164,7 @@ export function parseAdSpend(raw: string | null): AdSpendEntry[] {
 /** Une commande, réduite à ce que le bénéfice regarde. */
 export type ProfitOrder = {
   status: string;
+  /** Ventes de la commande HORS produits exclus. */
   subtotalMillimes: number;
   deliveryFeeMillimes: number;
   carrier: string | null;
@@ -129,9 +172,11 @@ export type ProfitOrder = {
    * transporteur posé). Une commande annulée APRÈS remise est un retour,
    * qui coûte ; annulée avant, elle ne coûte rien. */
   shipped: boolean;
-  /** Coût des makroudh de la commande d'après le catalogue, ou null si un
-   * article au moins n'a pas de coût saisi. */
+  /** Coût des makroudh de la commande d'après les coûts saisis, ou null si
+   * un article au moins n'a pas de coût. */
   productCostMillimes: number | null;
+  /** Boîtes à préparer pour cette commande, produits exclus non compris. */
+  boxes: { box1kg: number; box500g: number };
 };
 
 export type ProfitMissing =
@@ -254,13 +299,25 @@ export function computeScenario(
     } else returnCost = s.returnFeeMillimes * returned.length;
   }
 
-  const shippedCount = delivered.length + returned.length;
   let packaging: number | null = 0;
-  if (shippedCount > 0) {
-    if (s.packagingPerOrderMillimes === null) {
+  const { box1kg, box500g, sticker, bag, outerBag } = s.packaging;
+  for (const o of [...delivered, ...returned]) {
+    const n = o.boxes.box1kg + o.boxes.box500g;
+    if (n === 0) continue;
+    if (
+      sticker === null ||
+      bag === null ||
+      outerBag === null ||
+      (o.boxes.box1kg > 0 && box1kg === null) ||
+      (o.boxes.box500g > 0 && box500g === null)
+    ) {
       missing.add("emballage");
       packaging = null;
-    } else packaging = s.packagingPerOrderMillimes * shippedCount;
+      continue;
+    }
+    if (packaging !== null) {
+      packaging += o.boxes.box1kg * (box1kg ?? 0) + o.boxes.box500g * (box500g ?? 0) + n * (sticker + bag + outerBag);
+    }
   }
 
   if (ad.missingRate) missing.add("taux_aed");
@@ -346,6 +403,6 @@ export const MISSING_LABELS: Record<ProfitMissing, string> = {
   taux_aed: "le taux AED → DT",
   frais_transporteur: "les frais du transporteur par colis",
   frais_retour: "le coût d'un colis retourné",
-  emballage: "l'emballage par commande",
+  emballage: "le prix des boîtes, du sticker et des sachets",
   cout_produit: "le coût des makroudh",
 };
