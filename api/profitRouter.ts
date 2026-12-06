@@ -4,6 +4,16 @@ import { createRouter, publicQuery } from "./middleware";
 import { assertAdmin } from "./queries/admin";
 import { PRESET_RANGES, resolveCustom, resolvePreset } from "./queries/analytics";
 import { getProfit, saveProfitSettings, updateAdSpend } from "./queries/profit";
+import { assertProfitUnlocked, confirmSetup, lockStatus, startSetup, unlock } from "./queries/profitLock";
+
+/** Toute lecture ou écriture du bénéfice passe deux contrôles : la session
+ * admin, puis le code de l'appli d'authentification (voir profitLock.ts). */
+async function assertAccess(token: string, unlockToken: string | undefined): Promise<void> {
+  const email = await assertAdmin(token);
+  await assertProfitUnlocked(email, unlockToken);
+}
+
+const code = z.string().max(10);
 
 const periodInput = z
   .object({
@@ -17,11 +27,36 @@ const millimes = z.number().int().min(0).max(100_000_000).nullable();
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 export const profitRouter = createRouter({
+  /** Le verrou est-il configuré ? Ne dit rien d'autre. */
+  lockStatus: publicQuery.input(z.object({ token: z.string() })).query(async ({ input }) => {
+    await assertAdmin(input.token);
+    return lockStatus();
+  }),
+
+  startSetup: publicQuery.input(z.object({ token: z.string() })).mutation(async ({ input }) => {
+    const email = await assertAdmin(input.token);
+    return startSetup(email);
+  }),
+
+  confirmSetup: publicQuery
+    .input(z.object({ token: z.string(), code }))
+    .mutation(async ({ input }) => {
+      const email = await assertAdmin(input.token);
+      return { unlock: await confirmSetup(email, input.code) };
+    }),
+
+  unlock: publicQuery
+    .input(z.object({ token: z.string(), code }))
+    .mutation(async ({ input }) => {
+      const email = await assertAdmin(input.token);
+      return { unlock: await unlock(email, input.code) };
+    }),
+
   /** Bénéfice de la période + réglages + dépenses pub saisies. */
   get: publicQuery
-    .input(z.object({ token: z.string(), period: periodInput }))
+    .input(z.object({ token: z.string(), unlock: z.string().optional(), period: periodInput }))
     .query(async ({ input }) => {
-      await assertAdmin(input.token);
+      await assertAccess(input.token, input.unlock);
       const p = input.period;
       const periods = p.start && p.end ? resolveCustom(p.start, p.end) : resolvePreset(p.preset ?? "30d");
       return getProfit(periods.current);
@@ -31,6 +66,7 @@ export const profitRouter = createRouter({
     .input(
       z.object({
         token: z.string(),
+        unlock: z.string().optional(),
         settings: z.object({
           aedToTndMillimes: millimes,
           carrierFeeMillimes: z.object({ tpe: millimes, jetpack: millimes, autre: millimes }),
@@ -41,7 +77,7 @@ export const profitRouter = createRouter({
       }),
     )
     .mutation(async ({ input }) => {
-      await assertAdmin(input.token);
+      await assertAccess(input.token, input.unlock);
       await saveProfitSettings(input.settings);
       return { ok: true };
     }),
@@ -50,6 +86,7 @@ export const profitRouter = createRouter({
     .input(
       z.object({
         token: z.string(),
+        unlock: z.string().optional(),
         from: day,
         to: day,
         amountCents: z.number().int().min(0).max(1_000_000_000),
@@ -58,7 +95,7 @@ export const profitRouter = createRouter({
       }),
     )
     .mutation(async ({ input }) => {
-      await assertAdmin(input.token);
+      await assertAccess(input.token, input.unlock);
       if (input.from > input.to) throw new Error("La date de début est après la date de fin.");
       const entry = {
         id: randomUUID(),
@@ -73,9 +110,9 @@ export const profitRouter = createRouter({
     }),
 
   deleteAdSpend: publicQuery
-    .input(z.object({ token: z.string(), id: z.string() }))
+    .input(z.object({ token: z.string(), unlock: z.string().optional(), id: z.string() }))
     .mutation(async ({ input }) => {
-      await assertAdmin(input.token);
+      await assertAccess(input.token, input.unlock);
       await updateAdSpend((list) => list.filter((e) => e.id !== input.id));
       return { ok: true };
     }),
