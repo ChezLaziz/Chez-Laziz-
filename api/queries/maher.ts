@@ -19,6 +19,7 @@ import {
   daysBetween,
   parseAdSpend,
   parseProfitSettings,
+  withOwnerDefaults,
 } from "@contracts/profit";
 import {
   CATEGORY_LABELS,
@@ -52,7 +53,7 @@ export async function updateTreasury(change: (t: Treasury) => Treasury): Promise
  * départ), montant encaissé chez le client moins ce que Jetpack garde. */
 export async function treasurySummary() {
   const [t, settingsRaw] = await Promise.all([readTreasury(), readSetting(PROFIT_SETTINGS_KEY)]);
-  const settings = parseProfitSettings(settingsRaw);
+  const settings = withOwnerDefaults(parseProfitSettings(settingsRaw));
   const lastPayout = t.movements
     .filter((m) => m.category === "jetpack")
     .map((m) => m.date)
@@ -121,7 +122,7 @@ async function buildContext(period: Period) {
       })
       .from(orders),
   ]);
-  const settings = parseProfitSettings(settingsRaw);
+  const settings = withOwnerDefaults(parseProfitSettings(settingsRaw));
   const meta = parseMetaSpend(await readSetting(META_SPEND_KEY));
   const ads = combinedAdSpend(parseAdSpend(spendRaw), meta);
   const forced = new Set(await readReturnedIds());
@@ -336,7 +337,7 @@ async function orderBreakdown(id: number, adPerOrderMillimes: number | null) {
     readReturnedIds(),
     db.select({ id: orders.id, phone: orders.phone, status: orders.status, carrier: orders.carrier, trackingNumber: orders.trackingNumber, createdAt: orders.createdAt }).from(orders),
   ]);
-  const settings = parseProfitSettings(settingsRaw);
+  const settings = withOwnerDefaults(parseProfitSettings(settingsRaw));
   const forced = forcedIds.includes(id);
   const items = parseItems(row.items);
   const po = toProfitOrder(
