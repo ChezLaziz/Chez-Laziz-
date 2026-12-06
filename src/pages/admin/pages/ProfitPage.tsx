@@ -229,6 +229,8 @@ function ProfitBoard({
 
       <Headline report={report} balance={tq.data?.balanceMillimes ?? null} />
 
+      <MonthlyCard months={q.data.months} />
+
       <div className="grid gap-5 lg:grid-cols-5">
         <div className="space-y-5 lg:col-span-3">
           <Statement report={report} />
@@ -484,6 +486,106 @@ function Statement({ report }: { report: ProfitReport }) {
           {report.adSpend.uncoveredDays} jour{s(report.adSpend.uncoveredDays)} sans dépense pub saisie, comptés à 0.
         </p>
       )}
+    </section>
+  )
+}
+
+/* ------------------------------ Relevé par mois ------------------------------ */
+
+type MonthRow = {
+  month: string
+  days: number
+  counts: ProfitReport['counts']
+  realised: ProfitScenario
+  expected: ProfitScenario
+  adSpend: ProfitReport['adSpend']
+}
+
+const MONTHS_FR = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.']
+
+/** Depuis la première commande, un mois par ligne, même calcul que le
+ * compte de résultat. Le mois en cours compte ses salaires jusqu'à
+ * aujourd'hui. */
+function MonthlyCard({ months }: { months: MonthRow[] }) {
+  if (months.length === 0) return null
+  const neg = (v: number | null) => (v === null ? <span className="text-slate-300">?</span> : v === 0 ? <span className="text-slate-300">0</span> : <span className={COST}>−{moneyAvgDT(v)}</span>)
+  const res = (v: number | null) => (v === null ? <span className="text-slate-300">?</span> : <span className={tone(v)}>{v > 0 ? '+' : ''}{signed(v)}</span>)
+  const total = months.reduce(
+    (acc, m) => {
+      const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b)
+      return {
+        revenue: acc.revenue + m.realised.revenueMillimes,
+        owner: add(acc.owner, m.realised.ownerMillimes),
+        ad: add(acc.ad, m.realised.adSpendMillimes),
+        beforeAd: add(acc.beforeAd, m.realised.beforeAdMillimes),
+      }
+    },
+    { revenue: 0, owner: 0 as number | null, ad: 0 as number | null, beforeAd: 0 as number | null },
+  )
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <h2 className="text-[15px] font-semibold text-slate-800">Relevé par mois, depuis le début</h2>
+      <p className="mt-0.5 text-[12px] text-slate-400">
+        Livré seulement. « ? » = il manque une donnée (pub du mois ou coût d'un makroudh). Le mois en cours compte ses salaires jusqu'à aujourd'hui.
+      </p>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full min-w-[980px] text-[13px] tabular-nums">
+          <thead>
+            <tr className="text-right text-[11px] uppercase tracking-[0.06em] text-slate-400">
+              <th className="pb-2 text-left font-medium">Mois</th>
+              <th className="pb-2 font-medium">Livrées</th>
+              <th className="pb-2 font-medium">Retours</th>
+              <th className="pb-2 font-medium">Annulées</th>
+              <th className="pb-2 font-medium">En cours</th>
+              <th className="pb-2 font-medium">Ventes</th>
+              <th className="pb-2 font-medium">Matière</th>
+              <th className="pb-2 font-medium">Emballage</th>
+              <th className="pb-2 font-medium">Retours 8 DT</th>
+              <th className="pb-2 font-medium">Avant pub</th>
+              <th className="pb-2 font-medium">Pub</th>
+              <th className="pb-2 font-medium">Bénéfice</th>
+              <th className="pb-2 font-medium">Salaires</th>
+              <th className="pb-2 font-medium">Reste pour toi</th>
+            </tr>
+          </thead>
+          <tbody>
+            {months.map((m) => {
+              const r = m.realised
+              const [y, mo] = m.month.split('-').map(Number)
+              return (
+                <tr key={m.month} className="border-t border-slate-100 text-right">
+                  <td className="py-2 pr-2 text-left font-medium text-slate-700">{MONTHS_FR[mo - 1]} {y}</td>
+                  <td className="py-2 text-slate-700">{m.counts.delivered}</td>
+                  <td className={`py-2 ${m.counts.returned > 0 ? LOSS : 'text-slate-300'}`}>{m.counts.returned}</td>
+                  <td className="py-2 text-slate-500">{m.counts.cancelledBeforeShipping}</td>
+                  <td className="py-2 text-slate-500">{m.counts.inProgress}</td>
+                  <td className="py-2 text-slate-800">{moneyAvgDT(r.revenueMillimes)}</td>
+                  <td className="py-2">{neg(r.productCostMillimes)}</td>
+                  <td className="py-2">{neg(r.packagingMillimes)}</td>
+                  <td className="py-2">{neg(r.returnCostMillimes)}</td>
+                  <td className="py-2">{res(r.beforeAdMillimes)}</td>
+                  <td className="py-2">{m.adSpend.nothingEntered ? <span className="text-slate-300" title="Aucune dépense pub pour ce mois">?</span> : neg(r.adSpendMillimes)}</td>
+                  <td className="py-2">{res(r.profitMillimes)}</td>
+                  <td className="py-2">{neg(r.fixedChargesMillimes)}</td>
+                  <td className="py-2 text-[14px]">{res(r.ownerMillimes)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+          <tfoot>
+            <tr className="border-t-2 border-slate-200 bg-slate-50/60 text-right font-bold">
+              <td className="py-2 pl-2 text-left text-slate-800">Total</td>
+              <td colSpan={4} />
+              <td className="py-2 text-slate-800">{moneyAvgDT(total.revenue)}</td>
+              <td colSpan={3} />
+              <td className="py-2">{res(total.beforeAd)}</td>
+              <td className="py-2">{neg(total.ad)}</td>
+              <td colSpan={2} />
+              <td className="py-2 pr-2 text-[14px]">{res(total.owner)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
     </section>
   )
 }
