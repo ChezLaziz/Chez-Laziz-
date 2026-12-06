@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { startMetaSpendScheduler } from "./lib/metaAds";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
 import { compress } from "hono/compress";
@@ -385,6 +386,9 @@ if (env.isProduction) {
     // sans notification (voir api/lib/backupSchedule.ts).
     startBackupScheduler();
     startR2HealthScheduler();
+    // Dépense Meta, heure par heure (voir api/lib/metaAds.ts). Inactif sans
+    // META_ACCESS_TOKEN et META_AD_ACCOUNT_ID.
+    startMetaSpendScheduler();
     // Quelques secondes après le démarrage, une fois le trafic repris : les
     // photos du catalogue entrent en mémoire (voir thumbnailWarmup.ts).
     setTimeout(() => void warmProductThumbnails(), 5_000).unref();

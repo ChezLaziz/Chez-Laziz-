@@ -402,3 +402,10 @@ describe("consentement — ce que Meta reçoit quand le client a refusé les coo
     expect(avec).not.toContain("23691039");
   });
 });
+
+describe("shouldReportMetaPurchase — commande téléphone", () => {
+  it("une commande prise au téléphone n'est jamais déclarée à Meta", () => {
+    expect(shouldReportMetaPurchase({ status: "terminee", metaPurchaseReportedAt: null, acquisitionSource: "telephone" })).toBe(false);
+    expect(shouldReportMetaPurchase({ status: "terminee", metaPurchaseReportedAt: null, acquisitionSource: "facebook" })).toBe(true);
+  });
+});

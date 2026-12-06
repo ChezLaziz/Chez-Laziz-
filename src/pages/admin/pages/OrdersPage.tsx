@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { CANCEL_REASONS, cancelReasonAr, type CancelReason } from '@contracts/cancelReasons'
 import { trpc } from '@/providers/trpc'
+import { buildHistories, type CustomerHistory } from '@contracts/customerHistory'
+import PhoneOrderForm from './PhoneOrderForm'
 import { formatTND } from '@/lib/shop'
 import { ErrorState, Skeleton } from '../ui/State'
 import DelegationLinks from './DelegationLinks'
@@ -156,8 +158,21 @@ export default function OrdersPage({
   const setPaymentStatus = trpc.orders.setPaymentStatus.useMutation({ onSuccess: done, onError })
   const setCarrier = trpc.orders.setCarrier.useMutation({ onSuccess: done, onError })
   const removeOrder = trpc.orders.delete.useMutation({ onSuccess: done, onError })
+  // Le passé de chaque client, calculé sur TOUTES les commandes chargées :
+  // un client qui a déjà renvoyé ou annulé apparaît en rouge avant l'envoi.
+  const returnedQ = trpc.orders.returnedIds.useQuery({ token })
+  const markReturned = trpc.orders.setReturned.useMutation({
+    onSuccess: () => void utils.orders.returnedIds.invalidate(),
+    onError,
+  })
+  const returnedIds = useMemo(() => returnedQ.data ?? [], [returnedQ.data])
+  const histories = useMemo(
+    () => buildHistories((data ?? []) as { id: number; phone: string; status: string; carrier: string | null; trackingNumber: string | null; createdAt: Date | string }[], returnedIds),
+    [data, returnedIds],
+  )
 
   const [search, setSearch] = useState('')
+  const [phoneOpen, setPhoneOpen] = useState(false)
   const [payFilter, setPayFilter] = useState<'all' | 'to_collect' | 'to_ship'>('all')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
@@ -303,6 +318,27 @@ export default function OrdersPage({
         </div>
       )}
 
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={() => setPhoneOpen(!phoneOpen)}
+          className="rounded-full bg-ink px-4 py-2 text-[12px] font-semibold uppercase tracking-wide text-white"
+        >
+          {phoneOpen ? 'Fermer' : '📞 Commande téléphone'}
+        </button>
+      </div>
+      {phoneOpen && (
+        <PhoneOrderForm
+          token={token}
+          orders={(data ?? []) as { id: number; phone: string; status: string; carrier: string | null; trackingNumber: string | null; createdAt: Date | string }[]}
+          returnedIds={returnedIds}
+          onCreated={() => {
+            setPhoneOpen(false)
+            void utils.orders.list.invalidate()
+          }}
+        />
+      )}
+
       {toCollect.length > 0 && (
         <button
           type="button"
@@ -376,6 +412,9 @@ export default function OrdersPage({
                 onClearCarrier={() => setCarrier.mutate({ token, id: o.id, carrier: null, clear: true })}
                 onDelete={() => removeOrder.mutate({ token, id: o.id })}
                 savingPayment={savingPayment === o.id}
+                history={histories.get(o.id) ?? null}
+                markedReturn={returnedIds.includes(o.id)}
+                onMarkReturn={(returned) => markReturned.mutate({ token, id: o.id, returned })}
               />
             ))}
           </ul>
@@ -754,6 +793,9 @@ function OrderRow({
   onClearCarrier,
   onDelete,
   savingPayment,
+  history,
+  markedReturn,
+  onMarkReturn,
 }: {
   order: Order
   selected: boolean
@@ -766,6 +808,9 @@ function OrderRow({
   onClearCarrier: () => void
   onDelete: () => void
   savingPayment: boolean
+  history: CustomerHistory | null
+  markedReturn: boolean
+  onMarkReturn: (returned: boolean) => void
 }) {
   /** L'envoi est resté en l'air.
    *
@@ -806,7 +851,13 @@ function OrderRow({
         >
           <span className="w-11 shrink-0 font-mono text-xs text-ink/45">#{o.id}</span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium text-ink">{o.customerName}</span>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-ink">{o.customerName}</span>
+              <HistoryBadge h={history} />
+              {(markedReturn || (o.status === 'annulee' && (o.carrier !== null || o.trackingNumber !== null))) && (
+                <span className="shrink-0 rounded-full bg-[#b91c1c] px-1.5 py-px text-[10px] font-bold uppercase text-white">retour</span>
+              )}
+            </span>
             <span className="block truncate text-[11px] text-ink/45">
               {o.city}, {o.governorate}
               {/* Sur téléphone, la ligne du haut n'a pas la place du
@@ -1076,6 +1127,18 @@ function OrderRow({
                 )}
               </div>
 
+              {/* Livrée sur le papier, revenue en vrai : on le signale ici, et
+                  le bénéfice, Maher et le passé du client en tiennent compte. */}
+              {(o.status === 'terminee' || markedReturn) && <div className="border-t border-sand/60 pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => onMarkReturn(!markedReturn)}
+                  className={`min-h-8 rounded-full px-3 text-[11px] font-semibold uppercase tracking-wide ${markedReturn ? 'border border-ink/20 text-ink/60' : 'bg-[#b91c1c] text-white'}`}
+                >
+                  {markedReturn ? 'Retirer le retour' : 'Signaler un retour'}
+                </button>
+              </div>}
+
               {/* La suppression vit ici, au fond du détail replié — plus jamais
                   à côté du total, où un doigt qui glisse la déclenchait. */}
               <div className="border-t border-sand/60 pt-2.5">
@@ -1115,3 +1178,26 @@ function OrderRow({
   )
 }
 
+/** Le passé du client en une pastille : rouge s'il a déjà renvoyé un colis
+ * ou annulé, vert s'il a déjà été livré sans incident, rien s'il est nouveau. */
+function HistoryBadge({ h }: { h: CustomerHistory | null }) {
+  if (!h || h.level === 'new') {
+    return <span className="shrink-0 rounded-full bg-ink/[0.06] px-1.5 py-px text-[10px] font-medium text-ink/45">nouveau</span>
+  }
+  if (h.level === 'red') {
+    const parts = [
+      h.returned > 0 ? `${h.returned} retour${h.returned > 1 ? 's' : ''}` : null,
+      h.cancelled > 0 ? `${h.cancelled} annulée${h.cancelled > 1 ? 's' : ''}` : null,
+    ].filter(Boolean)
+    return (
+      <span className="shrink-0 rounded-full bg-[#fee2e2] px-1.5 py-px text-[10px] font-bold text-[#b91c1c]" title="Ce client a déjà renvoyé ou annulé">
+        ⚠ {parts.join(' · ')}
+      </span>
+    )
+  }
+  return (
+    <span className="shrink-0 rounded-full bg-[#dcfce7] px-1.5 py-px text-[10px] font-bold text-[#15803d]">
+      {h.delivered} livrée{h.delivered > 1 ? 's' : ''}
+    </span>
+  )
+}

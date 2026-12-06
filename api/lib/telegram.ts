@@ -24,6 +24,7 @@ import { escapeTelegramHtml } from "@contracts/kitchenBoard";
 import { CANCEL_REASONS, cancelReasonAr } from "@contracts/cancelReasons";
 import { orderConfirmWhatsAppUrl, type ConfirmableOrder } from "@contracts/orderConfirmWhatsApp";
 import { sansDemiCaracteres } from "@contracts/demiCaracteres";
+import type { CustomerHistory } from "@contracts/customerHistory";
 
 export type NotifiableOrder = {
   id: number;
@@ -320,7 +321,22 @@ export async function registerTelegramWebhook(): Promise<void> {
  *
  * Le numéro de téléphone reste en texte brut : Telegram le détecte et le rend
  * cliquable tout seul, alors qu'un lien `tel:` serait rejeté. */
-export function buildNewOrderTelegramMessage(order: NotifiableOrder): string {
+/** Une ligne sur le passé du client, pour la personne qui confirme : un
+ * client qui a déjà renvoyé un colis se rappelle AVANT de préparer. */
+export function historyLine(h: CustomerHistory | null | undefined): string | null {
+  if (!h) return null;
+  if (h.level === "red") {
+    const parts = [
+      h.returned > 0 ? `رجّع ${h.returned} طرد` : null,
+      h.cancelled > 0 ? `ألغى ${h.cancelled} طلبية` : null,
+    ].filter(Boolean);
+    return `⚠️ <b>انتبه : الحريف ${parts.join(" و")} قبل</b>`;
+  }
+  if (h.level === "green") return `✅ حريف قديم : ${h.delivered} طلبية توصلت قبل`;
+  return `🆕 حريف جديد`;
+}
+
+export function buildNewOrderTelegramMessage(order: NotifiableOrder, history?: CustomerHistory | null): string {
   const items = parseItems(order.items);
   const adresse = `${order.address}, ${order.city}${order.postalCode ? ` ${order.postalCode}` : ""}, ${order.governorate}`;
 
@@ -341,6 +357,7 @@ export function buildNewOrderTelegramMessage(order: NotifiableOrder): string {
     ``,
     `👤 ${esc(order.customerName)}`,
     `📞 ${esc(order.phone)}`,
+    ...(historyLine(history) ? [historyLine(history) as string] : []),
     `📍 ${esc(adresse)}`,
     ``,
     ...lignes,
@@ -494,8 +511,17 @@ export async function notifyAdminNewOrderTelegram(order: NotifiableOrder): Promi
     return;
   }
   try {
+    // Le passé du client est un plus : s'il ne se lit pas, la commande sonne
+    // quand même, sans la ligne.
+    let history: CustomerHistory | null = null;
+    try {
+      const { historyForOrder } = await import("../queries/customerHistory");
+      history = await historyForOrder(order.id);
+    } catch (err) {
+      console.error(`[telegram] passé du client illisible pour #${order.id} :`, err);
+    }
     const envoye = await sendMessage(
-      buildNewOrderTelegramMessage(order),
+      buildNewOrderTelegramMessage(order, history),
       newOrderKeyboard(order.id, order),
     );
     if (envoye) console.log(`[telegram] commande #${order.id} notifiée`);

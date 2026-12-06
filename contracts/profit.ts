@@ -51,6 +51,9 @@ export type ProfitSettings = {
    * ventes ni leurs coûts n'entrent dans le bénéfice. null = jamais réglé,
    * on applique alors DEFAULT_EXCLUDED_NAMES. */
   excludedProductIds: number[] | null;
+  /** Charges fixes PAR JOUR (salaires) : comptées sur chaque jour de la
+   * période, qu'il y ait des commandes ou non. */
+  dailyCharges: { chef: number | null; confirmation: number | null; other: number | null };
   /** Hypothèse « le coût des makroudh vaut X % du prix de vente », entre 0
    * et 1. Ne sert que pour les ventes dont le produit n'a pas de coût au kilo
    * dans le catalogue. null = pas d'hypothèse. */
@@ -64,6 +67,7 @@ export const EMPTY_PROFIT_SETTINGS: ProfitSettings = {
   packaging: { box1kg: null, box500g: null, sticker: null, bag: null, outerBag: null, label: null, card: null },
   productCosts: {},
   excludedProductIds: null,
+  dailyCharges: { chef: null, confirmation: null, other: null },
   costRateHypothesis: null,
 };
 
@@ -83,6 +87,10 @@ export function boxesFor(weightKg: number): { box1kg: number; box500g: number } 
  * l'AED, centimes de dinar pour le TND) : 78 300 = 783,00. */
 export type AdSpendEntry = {
   id: string;
+  /** L'étiquette de la publicité (utm_content du lien, ex. « A | 040674 »),
+   * pour rapprocher la dépense des commandes qu'elle a amenées. Vide = pub
+   * non attribuée (dépense globale). */
+  adLabel?: string;
   /** `YYYY-MM-DD`, inclus. */
   from: string;
   /** `YYYY-MM-DD`, inclus. */
@@ -141,6 +149,11 @@ export function parseProfitSettings(raw: string | null): ProfitSettings {
       excludedProductIds: Array.isArray(v.excludedProductIds)
         ? v.excludedProductIds.filter((x): x is number => typeof x === "number")
         : null,
+      dailyCharges: {
+        chef: num(v.dailyCharges?.chef),
+        confirmation: num(v.dailyCharges?.confirmation),
+        other: num(v.dailyCharges?.other),
+      },
       costRateHypothesis: rate !== null && rate <= 1 ? rate : null,
     };
   } catch {
@@ -160,7 +173,8 @@ export function parseAdSpend(raw: string | null): AdSpendEntry[] {
         typeof e.from === "string" &&
         typeof e.to === "string" &&
         typeof e.amountCents === "number" &&
-        (e.currency === "AED" || e.currency === "TND"),
+        (e.currency === "AED" || e.currency === "TND") &&
+        (e.adLabel === undefined || typeof e.adLabel === "string"),
     );
   } catch {
     return [];
@@ -183,6 +197,8 @@ export type ProfitOrder = {
   productCostMillimes: number | null;
   /** Boîtes à préparer pour cette commande, produits exclus non compris. */
   boxes: { box1kg: number; box500g: number };
+  /** La publicité qui a amené la commande (utm_content), si connue. */
+  adLabel?: string | null;
 };
 
 export type ProfitMissing =
@@ -191,7 +207,8 @@ export type ProfitMissing =
   | "frais_transporteur"
   | "frais_retour"
   | "emballage"
-  | "cout_produit";
+  | "cout_produit"
+  | "salaires";
 
 export type ProfitScenario = {
   orders: number;
@@ -208,6 +225,10 @@ export type ProfitScenario = {
   beforeProductCostMillimes: number | null;
   /** Bénéfice net. null si un montant manque. */
   profitMillimes: number | null;
+  /** Salaires et charges fixes de la période (jours × charges du jour). */
+  fixedChargesMillimes: number | null;
+  /** Ce qui reste au propriétaire : bénéfice net moins les charges fixes. */
+  ownerMillimes: number | null;
   missing: ProfitMissing[];
 };
 
@@ -281,6 +302,7 @@ export function computeScenario(
   returned: ProfitOrder[],
   s: ProfitSettings,
   ad: AdSpendForPeriod,
+  periodDayCount = 0,
 ): ProfitScenario {
   const missing = new Set<ProfitMissing>();
 
@@ -354,6 +376,12 @@ export function computeScenario(
     ? null
     : revenue + deliveryCollected - (parts as number[]).reduce((a, b) => a + b, 0);
 
+  const dc = s.dailyCharges;
+  const perDay = dc.chef === null || dc.confirmation === null ? null : dc.chef + dc.confirmation + (dc.other ?? 0);
+  if (perDay === null) missing.add("salaires");
+  const fixed = perDay === null ? null : perDay * periodDayCount;
+  const profit = beforeProduct === null || productCost === null ? null : beforeProduct - productCost;
+
   return {
     orders: delivered.length,
     revenueMillimes: revenue,
@@ -365,7 +393,9 @@ export function computeScenario(
     productCostMillimes: productCost,
     productCostEstimated: estimated,
     beforeProductCostMillimes: beforeProduct,
-    profitMillimes: beforeProduct === null || productCost === null ? null : beforeProduct - productCost,
+    profitMillimes: profit,
+    fixedChargesMillimes: fixed,
+    ownerMillimes: profit === null || fixed === null ? null : profit - fixed,
     missing: Array.from(missing),
   };
 }
@@ -377,8 +407,56 @@ export type ProfitReport = {
   /** Si les commandes encore en cours sont toutes livrées. Un plafond, pas
    * une prévision : une part d'entre elles sera refusée. */
   ifAllDelivered: ProfitScenario;
+  /** PRÉVISION : les commandes en cours livrées au taux de livraison réel,
+   * les autres revenues (8 DT + matière + emballage perdus). */
+  expected: ProfitScenario;
+  /** Part des colis remis qui arrivent vraiment (livrés ÷ livrés + retours). */
+  deliveryRate: number;
+  /** D'où vient le taux : la période si elle a assez de colis, sinon tout
+   * l'historique. */
+  deliveryRateBasis: "periode" | "historique" | "aucun";
   adSpend: AdSpendForPeriod;
+  byAd: AdProfit[];
 };
+
+export type AdProfit = {
+  label: string;
+  spendMillimes: number | null;
+  placed: number;
+  delivered: number;
+  returned: number;
+  cancelled: number;
+  pending: number;
+  revenueMillimes: number;
+  /** Ce que les commandes livrées ont laissé, retours déduits, AVANT la pub. */
+  contributionMillimes: number | null;
+  /** contribution − dépense de cette pub. */
+  profitMillimes: number | null;
+  costPerDeliveredMillimes: number | null;
+};
+
+/** Mélange linéaire de deux scénarios : chaque commande en cours compte
+ * pour `r` livrée et `1 − r` retournée. Exact en espérance, puisque chaque
+ * ligne du compte est une somme commande par commande. */
+function blend(B: ProfitScenario, C: ProfitScenario, r: number): ProfitScenario {
+  const mix = (b: number | null, c: number | null) => (b === null || c === null ? null : Math.round(r * b + (1 - r) * c));
+  return {
+    orders: Math.round(r * B.orders + (1 - r) * C.orders),
+    revenueMillimes: mix(B.revenueMillimes, C.revenueMillimes) ?? 0,
+    deliveryCollectedMillimes: mix(B.deliveryCollectedMillimes, C.deliveryCollectedMillimes) ?? 0,
+    carrierCostMillimes: mix(B.carrierCostMillimes, C.carrierCostMillimes),
+    returnCostMillimes: mix(B.returnCostMillimes, C.returnCostMillimes),
+    packagingMillimes: mix(B.packagingMillimes, C.packagingMillimes),
+    adSpendMillimes: B.adSpendMillimes,
+    productCostMillimes: mix(B.productCostMillimes, C.productCostMillimes),
+    productCostEstimated: B.productCostEstimated || C.productCostEstimated,
+    beforeProductCostMillimes: mix(B.beforeProductCostMillimes, C.beforeProductCostMillimes),
+    profitMillimes: mix(B.profitMillimes, C.profitMillimes),
+    fixedChargesMillimes: B.fixedChargesMillimes,
+    ownerMillimes: mix(B.ownerMillimes, C.ownerMillimes),
+    missing: Array.from(new Set([...B.missing, ...C.missing])),
+  };
+}
 
 const IN_PROGRESS = new Set(["nouvelle", "en_preparation", "prete"]);
 
@@ -387,6 +465,8 @@ export function computeProfit(
   settings: ProfitSettings,
   entries: AdSpendEntry[],
   periodDays: string[],
+  /** Taux de livraison sur tout l'historique, pour les petites périodes. */
+  historicalRate: number | null = null,
 ): ProfitReport {
   const delivered = orders.filter((o) => o.status === "terminee");
   const inProgress = orders.filter((o) => IN_PROGRESS.has(o.status));
@@ -395,6 +475,19 @@ export function computeProfit(
 
   const ad = adSpendForPeriod(entries, periodDays, settings.aedToTndMillimes);
 
+  const shipped = delivered.length + returned.length;
+  let rate = 1;
+  let basis: ProfitReport["deliveryRateBasis"] = "aucun";
+  if (shipped >= 15) {
+    rate = delivered.length / shipped;
+    basis = "periode";
+  } else if (historicalRate !== null) {
+    rate = historicalRate;
+    basis = "historique";
+  }
+  const B = computeScenario([...delivered, ...inProgress], returned, settings, ad, periodDays.length);
+  const C = computeScenario(delivered, [...returned, ...inProgress.map((o) => ({ ...o, shipped: true }))], settings, ad, periodDays.length);
+
   return {
     counts: {
       delivered: delivered.length,
@@ -402,10 +495,84 @@ export function computeProfit(
       returned: returned.length,
       cancelledBeforeShipping: cancelledBefore.length,
     },
-    realised: computeScenario(delivered, returned, settings, ad),
-    ifAllDelivered: computeScenario([...delivered, ...inProgress], returned, settings, ad),
+    realised: computeScenario(delivered, returned, settings, ad, periodDays.length),
+    ifAllDelivered: B,
+    expected: blend(B, C, rate),
+    deliveryRate: rate,
+    deliveryRateBasis: basis,
     adSpend: ad,
+    byAd: computeByAd(orders, settings, entries, periodDays, rate),
   };
+}
+
+/** Rentabilité publicité par publicité : ce que ses commandes ont laissé
+ * (livrées moins retours), moins ce qu'elle a coûté. Les commandes en cours
+ * comptent au taux de livraison réel. */
+export function computeByAd(
+  orders: ProfitOrder[],
+  s: ProfitSettings,
+  entries: AdSpendEntry[],
+  periodDays: string[],
+  rate: number,
+): AdProfit[] {
+  const labels = new Set<string>();
+  for (const o of orders) labels.add(o.adLabel || "Sans publicité connue");
+  for (const e of entries) if (e.adLabel) labels.add(e.adLabel);
+
+  const pk = s.packaging;
+  const pack = (o: ProfitOrder) =>
+    o.boxes.box1kg * (pk.box1kg ?? 0) +
+    o.boxes.box500g * (pk.box500g ?? 0) +
+    (o.boxes.box1kg + o.boxes.box500g) * ((pk.sticker ?? 0) + (pk.bag ?? 0) + (pk.outerBag ?? 0)) +
+    (pk.label ?? 0) +
+    (pk.card ?? 0);
+
+  const out: AdProfit[] = [];
+  for (const label of labels) {
+    const mine = orders.filter((o) => (o.adLabel || "Sans publicité connue") === label);
+    const spendEntries = entries.filter((e) => (e.adLabel ?? "") === label);
+    const spend = spendEntries.length === 0 ? null : adSpendForPeriod(spendEntries, periodDays, s.aedToTndMillimes).millimes;
+    let contrib: number | null = 0;
+    let revenue = 0;
+    const counts = { placed: mine.length, delivered: 0, returned: 0, cancelled: 0, pending: 0 };
+    const add = (v: number | null) => {
+      if (v === null) contrib = null;
+      else if (contrib !== null) contrib += v;
+    };
+    const keep = (o: ProfitOrder) =>
+      o.productCostMillimes === null
+        ? null
+        : o.subtotalMillimes - o.productCostMillimes - pack(o) + o.deliveryFeeMillimes - (s.carrierFeeMillimes.jetpack ?? s.carrierFeeMillimes.autre ?? o.deliveryFeeMillimes);
+    const lose = (o: ProfitOrder) =>
+      o.productCostMillimes === null || s.returnFeeMillimes === null ? null : -(o.productCostMillimes + pack(o) + s.returnFeeMillimes);
+    for (const o of mine) {
+      if (o.status === "terminee") {
+        counts.delivered++;
+        revenue += o.subtotalMillimes;
+        add(keep(o));
+      } else if (o.status === "annulee") {
+        if (o.shipped) {
+          counts.returned++;
+          add(lose(o));
+        } else counts.cancelled++;
+      } else {
+        counts.pending++;
+        const k = keep(o);
+        const l = lose(o);
+        add(k === null || l === null ? null : Math.round(rate * k + (1 - rate) * l));
+      }
+    }
+    out.push({
+      label,
+      spendMillimes: spend,
+      ...counts,
+      revenueMillimes: revenue,
+      contributionMillimes: contrib,
+      profitMillimes: contrib === null || spend === null ? null : contrib - spend,
+      costPerDeliveredMillimes: spend === null || counts.delivered === 0 ? null : Math.round(spend / counts.delivered),
+    });
+  }
+  return out.sort((a, b) => b.placed - a.placed);
 }
 
 export const MISSING_LABELS: Record<ProfitMissing, string> = {
@@ -415,4 +582,5 @@ export const MISSING_LABELS: Record<ProfitMissing, string> = {
   frais_retour: "le coût d'un colis retourné",
   emballage: "le prix de l'emballage (boîtes, sticker, sachets, bordereau, carte)",
   cout_produit: "le coût des makroudh",
+  salaires: "les salaires par jour",
 };

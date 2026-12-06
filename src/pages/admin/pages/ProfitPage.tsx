@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import qrcode from 'qrcode-generator'
 import { trpc } from '@/providers/trpc'
 import type { Advice } from '@contracts/profitAdvice'
+import { CATEGORY_LABELS, MOVEMENT_CATEGORIES, type MovementCategory } from '@contracts/treasury'
 import {
   MISSING_LABELS,
   type ProfitReport,
@@ -9,7 +10,7 @@ import {
   type ProfitSettings,
 } from '@contracts/profit'
 import { moneyAvgDT, moneyDT } from '../ui/format'
-import { Card, Kpi, KpiStrip } from '../ui/Card'
+import { Card } from '../ui/Card'
 import { ErrorState, Skeleton } from '../ui/State'
 import { periodInput, type DashboardPeriod } from '../shell/period'
 
@@ -32,7 +33,9 @@ function dtToMillimes(v: string): number | null {
 }
 const millimesToDt = (m: number | null) => (m === null ? '' : String(m / 1000).replace('.', ','))
 
-const signed = (m: number) => `${m < 0 ? '−' : ''}${moneyDT(Math.abs(m))}`
+// Au dixième de dinar : trois décimales sur un bénéfice affichent une
+// précision que les coûts saisis n'ont pas.
+const signed = (m: number) => `${m < 0 ? '−' : ''}${moneyAvgDT(Math.abs(m))}`
 const s = (n: number) => (n > 1 ? 's' : '')
 
 function todayKey(): string {
@@ -176,10 +179,20 @@ function ProfitBoard({
 }) {
   const utils = trpc.useUtils()
   const q = trpc.profit.get.useQuery({ token, unlock, period: periodInput(period) }, { retry: false })
-  const refresh = { onSuccess: () => void utils.profit.get.invalidate() }
+  const tq = trpc.profit.treasury.useQuery({ token, unlock }, { retry: false })
+  const refresh = {
+    onSuccess: () => {
+      void utils.profit.get.invalidate()
+      void utils.profit.treasury.invalidate()
+    },
+  }
   const saveSettings = trpc.profit.saveSettings.useMutation(refresh)
   const addSpend = trpc.profit.addAdSpend.useMutation(refresh)
   const delSpend = trpc.profit.deleteAdSpend.useMutation(refresh)
+  const setOpening = trpc.profit.setOpening.useMutation(refresh)
+  const addMove = trpc.profit.addMovement.useMutation(refresh)
+  const delMove = trpc.profit.deleteMovement.useMutation(refresh)
+  const metaSync = trpc.profit.metaSync.useMutation(refresh)
   // Ouverture expirée (12 h) ou verrou changé : on redemande le code.
   const expired = q.error?.data?.code === 'FORBIDDEN'
   useEffect(() => {
@@ -193,30 +206,73 @@ function ProfitBoard({
   if (q.isLoading || !q.data) {
     return (
       <div className="space-y-4">
-        <Skeleton className="h-[124px] rounded-xl" />
-        <Skeleton className="h-[380px] rounded-xl" />
+        <Skeleton className="h-[124px] rounded-2xl" />
+        <Skeleton className="h-[380px] rounded-2xl" />
       </div>
     )
   }
 
-  const { report, settings, entries, advice, catalog } = q.data
+  const { report, settings, entries, advice, catalog, adLabels, meta } = q.data
+  const syncedLabel = meta.syncedAt
+    ? new Date(meta.syncedAt).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : null
   const save = (patch: SettingsPatch) => saveSettings.mutate({ token, unlock, settings: { ...settings, ...patch } })
 
   return (
-    <div className="space-y-4">
-      <div className="flex justify-end">
-        <button className="text-[12.5px] text-ink/50 hover:text-ink" onClick={onLock}>
-          Verrouiller la page
+    <div className="space-y-5">
+      <div className="flex items-center justify-between">
+        <p className="text-[13px] text-slate-500">Chiffres de la période choisie en haut à droite.</p>
+        <button className="rounded-full border border-slate-200 px-3 py-1 text-[12.5px] text-slate-600 hover:bg-slate-50" onClick={onLock}>
+          Verrouiller
         </button>
       </div>
-      <Headline report={report} />
-      <AdviceCard advice={advice} />
-      <div className="grid gap-4 lg:grid-cols-5">
-        <div className="lg:col-span-3">
+
+      <Headline report={report} balance={tq.data?.balanceMillimes ?? null} />
+
+      <div className="grid gap-5 lg:grid-cols-5">
+        <div className="space-y-5 lg:col-span-3">
           <Statement report={report} />
+          <ByAdCard rows={report.byAd} />
+          <AdviceCard advice={advice} />
         </div>
-        <div className="space-y-4 lg:col-span-2">
+        <div className="space-y-5 lg:col-span-2">
+          <MaherCard token={token} unlock={unlock} period={period} />
+          {tq.data && (
+            <TreasuryCard
+              data={tq.data}
+              busy={setOpening.isPending || addMove.isPending || delMove.isPending}
+              onOpening={(amountMillimes, date) => setOpening.mutate({ token, unlock, amountMillimes, date })}
+              onAdd={(m) => addMove.mutate({ token, unlock, ...m })}
+              onDelete={(id) => delMove.mutate({ token, unlock, id })}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <p className="px-1 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-slate-400">Réglages</p>
+        <Fold
+          title="Dépenses pub"
+          summary={`${report.adSpend.millimes === null ? 'rien sur la période' : `${moneyAvgDT(report.adSpend.millimes)} DT sur la période`} · ${meta.configured ? (syncedLabel ? `Meta automatique, synchro ${syncedLabel}` : 'Meta en attente de la première synchro') : 'saisie à la main'}`}
+        >
+          <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-5 py-3 text-[12.5px]">
+            {meta.configured ? (
+              <>
+                <span className={meta.error ? 'text-[#b91c1c]' : 'text-[#15803d]'}>
+                  {meta.error ? `Meta : ${meta.error}` : `Meta relié · dépense par pub et par jour (heure de Tunis) depuis ${meta.firstDay ?? '…'}`}
+                </span>
+                <button className="rounded-full border border-slate-200 px-3 py-1 text-slate-600 hover:bg-slate-50 disabled:opacity-40" disabled={metaSync.isPending} onClick={() => metaSync.mutate({ token, unlock })}>
+                  {metaSync.isPending ? 'Synchro…' : 'Synchroniser maintenant'}
+                </button>
+              </>
+            ) : (
+              <span className="text-slate-500">
+                Meta n'est pas relié : ajoutez META_ACCESS_TOKEN et META_AD_ACCOUNT_ID sur Railway et la dépense arrivera seule, toutes les heures. En attendant, saisie à la main ci-dessous.
+              </span>
+            )}
+          </div>
           <AdSpendCard
+            adLabels={adLabels}
             entries={entries}
             report={report}
             busy={addSpend.isPending || delSpend.isPending}
@@ -224,111 +280,131 @@ function ProfitBoard({
             onAdd={(e) => addSpend.mutate({ token, unlock, ...e })}
             onDelete={(id) => delSpend.mutate({ token, unlock, id })}
           />
-          <SettingsCard
-            key={JSON.stringify(settings)}
+        </Fold>
+        <Fold title="Charges et hypothèses" summary="salaires, livraison, emballage, taux AED">
+          <SettingsCard key={JSON.stringify(settings)} settings={settings} saving={saveSettings.isPending} saved={saveSettings.isSuccess} onSave={save} />
+        </Fold>
+        <Fold title="Coût matière au kilo" summary={`${Object.keys(settings.productCosts).length} produit${s(Object.keys(settings.productCosts).length)} avec un coût`}>
+          <CostsCard
+            key={`costs-${JSON.stringify(settings.productCosts)}-${JSON.stringify(settings.excludedProductIds)}`}
+            catalog={catalog}
             settings={settings}
             saving={saveSettings.isPending}
             saved={saveSettings.isSuccess}
             onSave={save}
           />
-        </div>
+        </Fold>
       </div>
-      <CostsCard
-        key={`costs-${JSON.stringify(settings.productCosts)}-${JSON.stringify(settings.excludedProductIds)}`}
-        catalog={catalog}
-        settings={settings}
-        saving={saveSettings.isPending}
-        saved={saveSettings.isSuccess}
-        onSave={save}
-      />
     </div>
+  )
+}
+
+/** Un bloc de réglages replié : on le voit, on l'ouvre pour modifier. */
+function Fold({ title, summary, children }: { title: string; summary: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <button className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left hover:bg-slate-50" onClick={() => setOpen(!open)}>
+        <span className="min-w-0">
+          <span className="block text-[14px] font-semibold text-slate-800">{title}</span>
+          <span className="block truncate text-[12px] text-slate-400">{summary}</span>
+        </span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={`shrink-0 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}>
+          <path d="m6 9 6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && <div className="border-t border-slate-100 [&>section]:rounded-none [&>section]:border-0">{children}</div>}
+    </div>
+  )
+}
+
+/* ------------------------------ Couleurs ------------------------------ */
+
+const GAIN = 'font-bold text-[#15803d]'
+const LOSS = 'font-bold text-[#b91c1c]'
+/** Une dépense normale (pub, matière, salaires…) : orange. Le rouge est
+ * réservé à la PERTE, le vert au gain. */
+const COST = 'font-bold text-[#ea580c]'
+const tone = (m: number) => (m < 0 ? LOSS : m > 0 ? GAIN : 'font-semibold text-slate-400')
+
+function Money({ m, unit = true, className = '' }: { m: number | null; unit?: boolean; className?: string }) {
+  if (m === null) return <span className="text-slate-300">à saisir</span>
+  return (
+    <span className={`${tone(m)} tabular-nums ${className}`}>
+      {m > 0 ? '+' : ''}
+      {signed(m)}
+      {unit && <span className="ml-1 text-[0.55em] font-semibold opacity-70">DT</span>}
+    </span>
   )
 }
 
 /* ------------------------------ À améliorer ------------------------------ */
 
 const LEVEL_STYLE: Record<Advice['level'], { dot: string; label: string }> = {
-  urgent: { dot: 'bg-[#b3303f]', label: 'Urgent' },
-  attention: { dot: 'bg-[#c98a1b]', label: 'À regarder' },
-  info: { dot: 'bg-ink/30', label: 'Info' },
+  urgent: { dot: 'bg-[#b91c1c]', label: 'Urgent' },
+  attention: { dot: 'bg-[#d97706]', label: 'À regarder' },
+  info: { dot: 'bg-slate-300', label: 'Info' },
 }
 
 function AdviceCard({ advice }: { advice: Advice[] }) {
   return (
-    <Card title="À améliorer" hint="Calculé sur la période choisie, du plus coûteux au moins coûteux.">
-      <ul className="divide-y divide-[#f0ece6]">
+    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <h2 className="text-[15px] font-semibold text-slate-800">À améliorer</h2>
+      <ul className="mt-3 divide-y divide-slate-100">
         {advice.map((a) => (
-          <li key={a.title} className="flex gap-3 py-2.5 first:pt-0 last:pb-0">
-            <span className={`mt-[6px] h-2 w-2 shrink-0 rounded-full ${LEVEL_STYLE[a.level].dot}`} aria-label={LEVEL_STYLE[a.level].label} />
+          <li key={a.title} className="flex gap-3 py-3 first:pt-0 last:pb-0">
+            <span className={`mt-[7px] h-2 w-2 shrink-0 rounded-full ${LEVEL_STYLE[a.level].dot}`} aria-label={LEVEL_STYLE[a.level].label} />
             <div className="min-w-0">
-              <p className="text-[13.5px] font-semibold leading-snug text-ink">{a.title}</p>
-              <p className="mt-0.5 text-[12.5px] leading-snug text-ink/65">{a.detail}</p>
+              <p className="text-[13.5px] font-semibold leading-snug text-slate-800">{a.title}</p>
+              <p className="mt-0.5 text-[12.5px] leading-snug text-slate-500">{a.detail}</p>
             </div>
           </li>
         ))}
       </ul>
-    </Card>
+    </section>
   )
 }
 
 /* ------------------------------ Chiffres clés ------------------------------ */
 
-function Headline({ report }: { report: ProfitReport }) {
+function Headline({ report, balance }: { report: ProfitReport; balance: number | null }) {
   const r = report.realised
-  const b = report.ifAllDelivered
-  // Tant que le coût des makroudh manque, le chiffre utile n'est pas un
-  // tiret : c'est ce qui reste APRÈS pub, transporteur et emballage. Le
-  // libellé le dit, pour qu'on ne le lise pas comme un bénéfice net.
-  const net = r.profitMillimes !== null
-  const main = net ? r.profitMillimes : r.beforeProductCostMillimes
-  const projected = b.profitMillimes ?? b.beforeProductCostMillimes
-  const perOrder = main === null || r.orders === 0 ? null : main / r.orders
+  const owner = r.ownerMillimes
+  const net = r.profitMillimes
   const adPerOrder = r.adSpendMillimes === null || r.orders === 0 ? null : r.adSpendMillimes / r.orders
-  const avgBasket = r.orders === 0 ? null : r.revenueMillimes / r.orders
-  const round = (m: number) => Math.round(m / 100) * 100
-  const dt = (m: number | null) => (m === null ? '—' : signed(m))
-  const unit = (m: number | null) => (m === null ? undefined : 'DT')
-
+  const tile = 'rounded-2xl border px-5 py-4'
+  const plain = 'border-slate-200 bg-white'
+  const label = 'text-[12.5px] text-slate-500'
   return (
-    <div>
-      <KpiStrip>
-        <Kpi
-          label={net ? (r.productCostEstimated ? 'Bénéfice net (estimé)' : 'Bénéfice net') : 'Reste avant coût des makroudh'}
-          value={dt(main)}
-          unit={unit(main)}
-          detail={main === null ? 'voir ce qui manque ci-dessous' : `sur ${r.orders} commande${s(r.orders)} livrée${s(r.orders)}`}
-        />
-        <Kpi
-          label={net ? 'Bénéfice par commande livrée' : 'Reste par commande livrée'}
-          value={perOrder === null ? '—' : signed(round(perOrder))}
-          unit={unit(perOrder)}
-          detail={
-            !net && perOrder !== null && avgBasket
-              ? `rentable si makroudh < ${Math.round((perOrder / avgBasket) * 100)} % du prix`
-              : undefined
-          }
-        />
-        <Kpi
-          label="Pub par commande livrée"
-          value={adPerOrder === null ? '—' : moneyAvgDT(adPerOrder)}
-          unit={unit(adPerOrder)}
-          detail={
-            report.counts.returned > 0
-              ? `${report.counts.returned} colis retourné${s(report.counts.returned)}`
-              : undefined
-          }
-        />
-        <Kpi
-          label="Si les commandes en cours sont livrées"
-          value={dt(projected)}
-          unit={unit(projected)}
-          detail={`${report.counts.inProgress} commande${s(report.counts.inProgress)} en cours${b.profitMillimes === null && projected !== null ? ', avant makroudh' : ''}`}
-        />
-      </KpiStrip>
-      <p className="mt-2 px-1 text-[12px] leading-snug text-ink/45">
-        Réalisé = commandes livrées seulement. La pub de toute la période est déduite, même quand une
-        partie des commandes n'est pas encore livrée.
-      </p>
+    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <div className={`${tile} col-span-2 xl:col-span-1 ${owner === null ? plain : owner < 0 ? 'border-[#fecaca] bg-[#fef2f2]' : 'border-[#bbf7d0] bg-[#f0fdf4]'}`}>
+        <p className={label}>Reste pour toi, après salaires</p>
+        <p className="mt-1.5 text-[30px] leading-none">
+          <Money m={owner} />
+        </p>
+        <p className="mt-2 text-[12px] text-slate-500">{r.orders} commande{s(r.orders)} livrée{s(r.orders)}</p>
+      </div>
+      <div className={`${tile} ${plain}`}>
+        <p className={label}>Bénéfice avant salaires</p>
+        <p className="mt-1.5 text-[24px] leading-none">
+          <Money m={net} />
+        </p>
+        <p className="mt-2 text-[12px] text-slate-500">
+          salaires {r.fixedChargesMillimes === null ? 'à saisir' : `${moneyDT(r.fixedChargesMillimes)} DT`}
+        </p>
+      </div>
+      <div className={`${tile} ${plain}`}>
+        <p className={label}>Pub par commande livrée</p>
+        <p className={`mt-1.5 text-[24px] leading-none ${COST}`}>{adPerOrder === null ? '—' : `−${moneyAvgDT(adPerOrder)}`}<span className="ml-1 text-[0.55em] opacity-70">DT</span></p>
+        <p className="mt-2 text-[12px] text-slate-500">{report.counts.returned} retour{s(report.counts.returned)}</p>
+      </div>
+      <div className={`${tile} ${plain}`}>
+        <p className={label}>En caisse</p>
+        <p className="mt-1.5 text-[24px] leading-none">
+          {balance === null ? <span className="text-slate-300">à saisir</span> : <span className="font-bold tabular-nums text-slate-800">{signed(balance)}<span className="ml-1 text-[0.55em] opacity-70">DT</span></span>}
+        </p>
+        <p className="mt-2 text-[12px] text-slate-500">{report.counts.inProgress} commande{s(report.counts.inProgress)} en cours</p>
+      </div>
     </div>
   )
 }
@@ -337,86 +413,365 @@ function Headline({ report }: { report: ProfitReport }) {
 
 function Statement({ report }: { report: ProfitReport }) {
   const a = report.realised
-  const b = report.ifAllDelivered
+  const b = report.expected
+  const ratePct = Math.round(report.deliveryRate * 100)
   const missing = Array.from(new Set([...a.missing, ...b.missing]))
 
-  type Line = { label: string; get: (x: ProfitScenario) => number | null; minus?: boolean; strong?: boolean; note?: string }
+  type Line = { label: string; get: (x: ProfitScenario) => number | null; minus?: boolean; total?: boolean; note?: string }
   const lines: Line[] = [
-    { label: 'Ventes (hors livraison)', get: (x) => x.revenueMillimes },
+    { label: 'Ventes', get: (x) => x.revenueMillimes },
     { label: 'Livraison payée par les clients', get: (x) => x.deliveryCollectedMillimes },
     { label: 'Transporteur', get: (x) => x.carrierCostMillimes, minus: true },
     { label: 'Colis retournés', get: (x) => x.returnCostMillimes, minus: true },
     { label: 'Emballage', get: (x) => x.packagingMillimes, minus: true },
     { label: 'Publicité', get: (x) => x.adSpendMillimes, minus: true },
-    { label: 'Avant coût des makroudh', get: (x) => x.beforeProductCostMillimes, strong: true },
     {
-      label: 'Makroudh',
+      label: 'Matière première',
       get: (x) => x.productCostMillimes,
       minus: true,
-      note: a.productCostEstimated || b.productCostEstimated ? 'en partie estimé' : undefined,
+      note: a.productCostEstimated || b.productCostEstimated ? 'en partie estimée' : undefined,
     },
-    { label: 'Bénéfice net', get: (x) => x.profitMillimes, strong: true },
+    { label: 'Bénéfice', get: (x) => x.profitMillimes, total: true },
+    { label: 'Salaires', get: (x) => x.fixedChargesMillimes, minus: true },
+    { label: 'Reste pour toi', get: (x) => x.ownerMillimes, total: true },
   ]
 
-  const cell = (v: number | null, minus?: boolean, strong?: boolean) => {
-    if (v === null) return <span className="text-ink/35">à saisir</span>
+  const cell = (v: number | null, minus?: boolean, total?: boolean) => {
+    if (v === null) return <span className="text-slate-300">à saisir</span>
     const value = minus ? -v : v
-    const color = strong ? (value < 0 ? 'text-[#b3303f]' : 'text-[#1d6b47]') : 'text-ink'
-    return <span className={color}>{signed(value)}</span>
+    const cls = minus && value !== 0 ? COST : tone(value)
+    return <span className={`${cls} ${total ? 'text-[15px]' : ''}`}>{value > 0 ? '+' : ''}{signed(value)}</span>
   }
 
   return (
-    <Card
-      title="Compte de résultat"
-      hint={`${a.orders} livrée${s(a.orders)} · ${report.counts.inProgress} en cours · ${report.counts.returned} retournée${s(report.counts.returned)} · ${report.counts.cancelledBeforeShipping} annulée${s(report.counts.cancelledBeforeShipping)} avant envoi`}
-    >
-      <table className="w-full text-[13px] tabular-nums">
+    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <h2 className="text-[15px] font-semibold text-slate-800">Compte de résultat</h2>
+      <p className="mt-0.5 text-[12px] text-slate-400">
+        {a.orders} livrée{s(a.orders)} · {report.counts.inProgress} en cours · {report.counts.returned} retour{s(report.counts.returned)} · {report.counts.cancelledBeforeShipping} annulée{s(report.counts.cancelledBeforeShipping)} avant envoi
+      </p>
+      <p className="mt-0.5 text-[12px] text-slate-400">
+        « Prévu » : les commandes en cours comptées à {ratePct} % livrées
+        {report.deliveryRateBasis === 'periode' ? ' (taux de la période)' : report.deliveryRateBasis === 'historique' ? ' (taux de tout l’historique)' : ' (pas encore assez de colis : 100 %)'}, le reste en retours.
+      </p>
+      <table className="mt-4 w-full text-[13.5px] tabular-nums">
         <thead>
-          <tr className="text-left text-[11.5px] uppercase tracking-wide text-ink/45">
-            <th className="pb-2 font-medium">En DT</th>
-            <th className="pb-2 text-right font-medium">Réalisé</th>
-            <th className="pb-2 text-right font-medium">Si tout est livré</th>
+          <tr className="text-left text-[11px] uppercase tracking-[0.06em] text-slate-400">
+            <th className="pb-2 font-medium">DT</th>
+            <th className="pb-2 text-right font-medium">Livré</th>
+            <th className="pb-2 text-right font-medium">Prévu ({ratePct} % livrés)</th>
           </tr>
         </thead>
         <tbody>
           {lines.map((l) => (
-            <tr key={l.label} className={`border-t border-[#f0ece6] ${l.strong ? 'font-semibold' : ''}`}>
-              <td className="py-2 pr-2 text-ink/80">
+            <tr key={l.label} className={l.total ? 'border-t-2 border-slate-200 bg-slate-50/60' : 'border-t border-slate-100'}>
+              <td className={`py-2.5 pr-2 ${l.total ? 'pl-2 font-bold text-slate-800' : 'text-slate-600'}`}>
                 {l.label}
-                {l.note && <span className="ml-1.5 text-[11.5px] font-normal text-ink/45">({l.note})</span>}
+                {l.note && <span className="ml-1.5 text-[11.5px] font-normal text-slate-400">({l.note})</span>}
               </td>
-              <td className="py-2 text-right">{cell(l.get(a), l.minus, l.strong)}</td>
-              <td className="py-2 text-right">{cell(l.get(b), l.minus, l.strong)}</td>
+              <td className="py-2.5 text-right">{cell(l.get(a), l.minus, l.total)}</td>
+              <td className={`py-2.5 text-right ${l.total ? 'pr-2' : ''}`}>{cell(l.get(b), l.minus, l.total)}</td>
             </tr>
           ))}
         </tbody>
       </table>
-
       {missing.length > 0 && (
-        <p className="mt-3 rounded-lg bg-[#fbf6ee] px-3 py-2 text-[12.5px] leading-snug text-ink/70">
-          Pour compléter le calcul, il manque {missing.map((m) => MISSING_LABELS[m]).join(', ')}.
-          {missing.includes('cout_produit') &&
-            ' Le coût des makroudh se saisit plus bas, dans « Coût matière au kilo ».'}
+        <p className="mt-4 rounded-xl bg-amber-50 px-3 py-2 text-[12.5px] leading-snug text-amber-900">
+          Il manque {missing.map((m) => MISSING_LABELS[m]).join(', ')} : ouvrez les réglages en bas de page.
         </p>
       )}
       {report.adSpend.uncoveredDays > 0 && !report.adSpend.nothingEntered && (
-        <p className="mt-2 text-[12px] leading-snug text-[#9a5b12]">
-          {report.adSpend.uncoveredDays} jour{s(report.adSpend.uncoveredDays)} de la période sans dépense pub
-          saisie : comptés à 0.
+        <p className="mt-2 text-[12px] leading-snug text-amber-700">
+          {report.adSpend.uncoveredDays} jour{s(report.adSpend.uncoveredDays)} sans dépense pub saisie, comptés à 0.
         </p>
       )}
-      {report.adSpend.prorated && (
-        <p className="mt-2 text-[12px] leading-snug text-ink/50">
-          Une dépense saisie dépasse la période : sa part est calculée au prorata des jours.
-        </p>
+    </section>
+  )
+}
+
+/* ------------------------------ Par publicité ------------------------------ */
+
+function ByAdCard({ rows }: { rows: ProfitReport['byAd'] }) {
+  if (rows.length === 0) return null
+  const dt = (m: number | null) => (m === null ? '—' : moneyAvgDT(m))
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <h2 className="text-[15px] font-semibold text-slate-800">Rentabilité par publicité</h2>
+      <p className="mt-0.5 text-[12px] text-slate-400">
+        Dépense saisie avec le nom de la pub, commandes reconnues par le lien. Bénéfice = ce que ses commandes ont laissé (retours déduits, en cours au taux réel) moins la dépense.
+      </p>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full min-w-[560px] text-[13px] tabular-nums">
+          <thead>
+            <tr className="text-left text-[11px] uppercase tracking-[0.06em] text-slate-400">
+              <th className="pb-2 font-medium">Pub</th>
+              <th className="pb-2 text-right font-medium">Dépense</th>
+              <th className="pb-2 text-right font-medium">Livrées</th>
+              <th className="pb-2 text-right font-medium">Retours</th>
+              <th className="pb-2 text-right font-medium">Annulées</th>
+              <th className="pb-2 text-right font-medium">Pub / livrée</th>
+              <th className="pb-2 text-right font-medium">Bénéfice</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.label} className="border-t border-slate-100">
+                <td className="max-w-[180px] truncate py-2 pr-2 text-slate-700">{r.label}</td>
+                <td className={`py-2 text-right ${r.spendMillimes ? COST : 'text-slate-300'}`}>{r.spendMillimes === null ? 'non saisie' : `−${dt(r.spendMillimes)}`}</td>
+                <td className="py-2 text-right text-slate-700">{r.delivered}{r.pending > 0 && <span className="text-slate-400"> +{r.pending}</span>}</td>
+                <td className={`py-2 text-right ${r.returned > 0 ? LOSS : 'text-slate-300'}`}>{r.returned}</td>
+                <td className={`py-2 text-right ${r.cancelled > 0 ? COST : 'text-slate-300'}`}>{r.cancelled}</td>
+                <td className="py-2 text-right text-slate-700">{dt(r.costPerDeliveredMillimes)}</td>
+                <td className="py-2 text-right">{r.profitMillimes === null ? <span className="text-slate-300">—</span> : <span className={tone(r.profitMillimes)}>{r.profitMillimes > 0 ? '+' : ''}{signed(r.profitMillimes)}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------ Maher ------------------------------ */
+
+type SpeechRec = {
+  lang: string
+  interimResults: boolean
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+}
+
+const VOICE_LANGS = [
+  { code: 'ar-TN', label: 'Tounsi' },
+  { code: 'ar-SA', label: 'العربية' },
+  { code: 'en-US', label: 'English' },
+  { code: 'fr-FR', label: 'Français' },
+]
+
+function speak(text: string) {
+  try {
+    const u = new SpeechSynthesisUtterance(text.replace(/[*#_`]/g, ''))
+    u.lang = /[؀-ۿ]/.test(text) ? 'ar-SA' : /\b(le|la|les|des|est)\b/i.test(text) ? 'fr-FR' : 'en-US'
+    window.speechSynthesis.cancel()
+    window.speechSynthesis.speak(u)
+  } catch {
+    /* pas de synthèse vocale sur ce navigateur */
+  }
+}
+
+function MaherCard({ token, unlock, period }: { token: string; unlock: string; period: DashboardPeriod }) {
+  const [msgs, setMsgs] = useState<{ role: 'user' | 'assistant'; content: string }[]>([])
+  const [text, setText] = useState('')
+  const [voiceLang, setVoiceLang] = useState('ar-TN')
+  const [listening, setListening] = useState(false)
+  const [readAloud, setReadAloud] = useState(false)
+  const ask = trpc.profit.maher.useMutation({
+    onSuccess: (r) => {
+      setMsgs((m) => [...m, { role: 'assistant', content: r.reply }])
+      if (readAloud) speak(r.reply)
+    },
+  })
+
+  const send = (content: string) => {
+    const c = content.trim()
+    if (!c || ask.isPending) return
+    const next = [...msgs, { role: 'user' as const, content: c }]
+    setMsgs(next)
+    setText('')
+    ask.mutate({ token, unlock, period: periodInput(period), messages: next })
+  }
+
+  const listen = () => {
+    const W = window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec }
+    const Rec = W.SpeechRecognition ?? W.webkitSpeechRecognition
+    if (!Rec) return
+    const rec = new Rec()
+    rec.lang = voiceLang
+    rec.interimResults = false
+    rec.onresult = (e) => send(e.results[0][0].transcript)
+    rec.onend = () => setListening(false)
+    setListening(true)
+    rec.start()
+  }
+
+  return (
+    <section className="flex h-[440px] flex-col rounded-2xl border border-slate-200 bg-white">
+      <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-3.5">
+        <span className="grid h-9 w-9 place-items-center rounded-full bg-slate-900 text-[14px] font-bold text-white">M</span>
+        <div className="min-w-0 flex-1">
+          <p className="text-[14px] font-semibold text-slate-800">Maher</p>
+          <p className="text-[11.5px] text-slate-400">ton comptable · voit commandes, coûts, pub et caisse</p>
+        </div>
+        <button
+          className={`rounded-full px-2.5 py-1 text-[11.5px] ${readAloud ? 'bg-slate-900 text-white' : 'border border-slate-200 text-slate-500'}`}
+          onClick={() => setReadAloud(!readAloud)}
+          title="Lire les réponses à voix haute"
+        >
+          🔊
+        </button>
+      </div>
+      <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4" dir="auto">
+        {msgs.length === 0 && (
+          <div className="space-y-2">
+            <p className="text-[12.5px] text-slate-400">Pose ta question en tounsi, en arabe, en anglais ou en français.</p>
+            {['شنوة الحالة المالية اليوم؟', 'Which ad brings the cheapest delivered orders?', 'قداش لازمني طلبيات في النهار باش نربح؟'].map((q) => (
+              <button key={q} className="block rounded-full border border-slate-200 px-3 py-1 text-left text-[12.5px] text-slate-600 hover:bg-slate-50" onClick={() => send(q)}>
+                {q}
+              </button>
+            ))}
+          </div>
+        )}
+        {msgs.map((m, i) => (
+          <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+            <p
+              dir="auto"
+              className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-[13.5px] leading-relaxed ${m.role === 'user' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-800'}`}
+            >
+              {m.content}
+            </p>
+          </div>
+        ))}
+        {ask.isPending && <p className="text-[12.5px] text-slate-400">Maher calcule…</p>}
+        {ask.error && <p className="text-[12.5px] text-[#b91c1c]">{ask.error.message}</p>}
+      </div>
+      <form
+        className="flex items-center gap-2 border-t border-slate-100 p-3"
+        onSubmit={(e) => {
+          e.preventDefault()
+          send(text)
+        }}
+      >
+        <select className="rounded-full border border-slate-200 bg-white px-2 py-1.5 text-[12px] text-slate-600" value={voiceLang} onChange={(e) => setVoiceLang(e.target.value)} title="Langue du micro">
+          {VOICE_LANGS.map((l) => (
+            <option key={l.code} value={l.code}>{l.label}</option>
+          ))}
+        </select>
+        <button type="button" onClick={listen} className={`grid h-9 w-9 shrink-0 place-items-center rounded-full ${listening ? 'bg-[#b91c1c] text-white' : 'bg-slate-100 text-slate-700'}`} title="Parler">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" strokeLinecap="round" /></svg>
+        </button>
+        <input dir="auto" className="min-w-0 flex-1 rounded-full border border-slate-200 px-4 py-2 text-[13.5px] outline-none focus:border-slate-400" placeholder="Écris à Maher…" value={text} onChange={(e) => setText(e.target.value)} />
+        <button className="rounded-full bg-slate-900 px-4 py-2 text-[13px] font-medium text-white disabled:opacity-40" disabled={!text.trim() || ask.isPending}>
+          Envoyer
+        </button>
+      </form>
+    </section>
+  )
+}
+
+/* ------------------------------ Trésorerie ------------------------------ */
+
+type TreasuryData = {
+  treasury: { openingMillimes: number | null; openingDate: string | null; movements: { id: string; date: string; amountMillimes: number; category: MovementCategory; note?: string }[] }
+  balanceMillimes: number | null
+  receivableMillimes: number | null
+  receivableOrders: number
+  nextPayout: string
+}
+
+const INCOMING: MovementCategory[] = ['jetpack', 'apport']
+
+function TreasuryCard({
+  data,
+  busy,
+  onOpening,
+  onAdd,
+  onDelete,
+}: {
+  data: TreasuryData
+  busy: boolean
+  onOpening: (amountMillimes: number, date: string) => void
+  onAdd: (m: { date: string; amountMillimes: number; category: MovementCategory; note?: string }) => void
+  onDelete: (id: string) => void
+}) {
+  const [opening, setOpening] = useState(millimesToDt(data.treasury.openingMillimes))
+  const [openingDate, setOpeningDate] = useState(data.treasury.openingDate ?? todayKey())
+  const [date, setDate] = useState(todayKey())
+  const [amount, setAmount] = useState('')
+  const [cat, setCat] = useState<MovementCategory>('jetpack')
+  const [showAll, setShowAll] = useState(false)
+  const dateFr = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })
+  const mv = [...data.treasury.movements].sort((a, b) => (a.date < b.date ? 1 : -1))
+  const amt = dtToMillimes(amount)
+  const field = 'rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[13px] text-slate-800 outline-none focus:border-slate-400'
+
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <h2 className="text-[15px] font-semibold text-slate-800">Caisse</h2>
+      <div className="mt-3 grid grid-cols-2 gap-3">
+        <div className="rounded-xl bg-slate-50 px-3.5 py-3">
+          <p className="text-[12px] text-slate-500">Solde</p>
+          <p className="mt-1 text-[20px] font-bold tabular-nums text-slate-800">{data.balanceMillimes === null ? '—' : `${signed(data.balanceMillimes)} DT`}</p>
+        </div>
+        <div className="rounded-xl bg-[#f0fdf4] px-3.5 py-3">
+          <p className="text-[12px] text-slate-500">Jetpack doit (estim.)</p>
+          <p className={`mt-1 text-[20px] tabular-nums ${GAIN}`}>{data.receivableMillimes === null ? '—' : `+${moneyDT(data.receivableMillimes)} DT`}</p>
+          <p className="text-[11.5px] text-slate-500">{data.receivableOrders} livrée{s(data.receivableOrders)} · versement {dateFr(data.nextPayout)}</p>
+        </div>
+      </div>
+
+      {data.treasury.openingMillimes === null && (
+        <div className="mt-4 flex flex-wrap items-end gap-2 rounded-xl border border-dashed border-slate-300 p-3">
+          <label className="text-[12px] text-slate-500">
+            Argent en caisse aujourd'hui
+            <input inputMode="decimal" className={`${field} mt-1 block w-[120px]`} value={opening} onChange={(e) => setOpening(e.target.value)} placeholder="0" />
+          </label>
+          <input type="date" className={field} value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />
+          <button className={BTN} disabled={busy || dtToMillimes(opening) === null} onClick={() => onOpening(dtToMillimes(opening) ?? 0, openingDate)}>
+            Départ
+          </button>
+        </div>
       )}
-    </Card>
+
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <select className={field} value={cat} onChange={(e) => setCat(e.target.value as MovementCategory)}>
+          {MOVEMENT_CATEGORIES.map((c) => (
+            <option key={c} value={c}>{CATEGORY_LABELS[c]}</option>
+          ))}
+        </select>
+        <input inputMode="decimal" className={`${field} w-[90px]`} placeholder="DT" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        <input type="date" className={field} value={date} onChange={(e) => setDate(e.target.value)} />
+        <button
+          className={BTN}
+          disabled={busy || amt === null || amt === 0}
+          onClick={() => {
+            if (amt === null) return
+            onAdd({ date, amountMillimes: INCOMING.includes(cat) ? amt : -amt, category: cat })
+            setAmount('')
+          }}
+        >
+          Ajouter
+        </button>
+      </div>
+
+      {mv.length > 0 && (
+        <ul className="mt-3 divide-y divide-slate-100 text-[13px]">
+          {(showAll ? mv : mv.slice(0, 5)).map((m) => (
+            <li key={m.id} className="flex items-center justify-between gap-2 py-2">
+              <span className="min-w-0 truncate text-slate-600">
+                {dateFr(m.date)} · {CATEGORY_LABELS[m.category]}
+              </span>
+              <span className="flex shrink-0 items-center gap-3">
+                <span className={`tabular-nums ${m.amountMillimes < 0 ? COST : GAIN}`}>{m.amountMillimes > 0 ? '+' : ''}{signed(m.amountMillimes)}</span>
+                <button className="text-[11.5px] text-slate-300 hover:text-[#b91c1c]" disabled={busy} onClick={() => onDelete(m.id)} aria-label="Supprimer">✕</button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {mv.length > 5 && (
+        <button className="mt-1 text-[12px] text-slate-500 underline" onClick={() => setShowAll(!showAll)}>
+          {showAll ? 'Moins' : `Tout voir (${mv.length})`}
+        </button>
+      )}
+    </section>
   )
 }
 
 /* ------------------------------ Dépenses pub ------------------------------ */
 
 function AdSpendCard({
+  adLabels,
   entries,
   report,
   busy,
@@ -424,11 +779,12 @@ function AdSpendCard({
   onAdd,
   onDelete,
 }: {
-  entries: { id: string; from: string; to: string; amountCents: number; currency: 'AED' | 'TND'; note?: string }[]
+  adLabels: string[]
+  entries: { id: string; from: string; to: string; amountCents: number; currency: 'AED' | 'TND'; note?: string; adLabel?: string }[]
   report: ProfitReport
   busy: boolean
   error: string | null
-  onAdd: (e: { from: string; to: string; amountCents: number; currency: 'AED' | 'TND'; note?: string }) => void
+  onAdd: (e: { from: string; to: string; amountCents: number; currency: 'AED' | 'TND'; note?: string; adLabel?: string }) => void
   onDelete: (id: string) => void
 }) {
   const [from, setFrom] = useState(todayKey())
@@ -436,6 +792,7 @@ function AdSpendCard({
   const [amount, setAmount] = useState('')
   const [currency, setCurrency] = useState<'AED' | 'TND'>('AED')
   const [note, setNote] = useState('')
+  const [adLabel, setAdLabel] = useState('')
 
   const parsed = Number(amount.trim().replace(',', '.'))
   const valid = amount.trim() !== '' && Number.isFinite(parsed) && parsed >= 0 && from <= to
@@ -445,7 +802,6 @@ function AdSpendCard({
 
   return (
     <Card
-      title="Dépenses pub"
       hint="Le montant dépensé d'Ads Manager, sur la plage de dates affichée là-bas."
     >
       <div className="grid grid-cols-2 gap-2">
@@ -475,6 +831,15 @@ function AdSpendCard({
           </select>
         </label>
         <label className="col-span-2">
+          <span className={LABEL}>Publicité (nom dans le lien, vide = dépense globale)</span>
+          <input className={INPUT} list="ad-labels" placeholder="A | 040674" maxLength={120} value={adLabel} onChange={(e) => setAdLabel(e.target.value)} />
+          <datalist id="ad-labels">
+            {adLabels.map((l) => (
+              <option key={l} value={l} />
+            ))}
+          </datalist>
+        </label>
+        <label className="col-span-2">
           <span className={LABEL}>Note (facultatif)</span>
           <input className={INPUT} placeholder="Meta, TikTok…" maxLength={80} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
@@ -484,7 +849,7 @@ function AdSpendCard({
           className={BTN}
           disabled={!valid || busy}
           onClick={() => {
-            onAdd({ from, to, amountCents: Math.round(parsed * 100), currency, note: note.trim() || undefined })
+            onAdd({ from, to, amountCents: Math.round(parsed * 100), currency, note: note.trim() || undefined, adLabel: adLabel.trim() || undefined })
             setAmount('')
             setNote('')
           }}
@@ -501,6 +866,7 @@ function AdSpendCard({
             <li key={e.id} className="flex items-center justify-between gap-2 py-2 text-[13px]">
               <span className="min-w-0 truncate text-ink/75">
                 {dateFr(e.from)} → {dateFr(e.to)}
+                {e.adLabel && <span className="ml-1.5 font-medium text-ink/70">· {e.adLabel}</span>}
                 {e.note && <span className="ml-1.5 text-ink/45">· {e.note}</span>}
               </span>
               <span className="flex shrink-0 items-center gap-3 tabular-nums">
@@ -562,6 +928,9 @@ function SettingsCard({
     bag: orDefault(settings.packaging.bag, '0,045'),
     outerBag: orDefault(settings.packaging.outerBag, '0,1'),
     label: orDefault(settings.packaging.label, '0,5'),
+    chef: orDefault(settings.dailyCharges.chef, '70'),
+    confirmation: orDefault(settings.dailyCharges.confirmation, '30'),
+    otherCharge: orDefault(settings.dailyCharges.other, '0'),
     card: orDefault(settings.packaging.card, '0,2'),
     hypothese:
       settings.costRateHypothesis === null ? '' : String(Math.round(settings.costRateHypothesis * 1000) / 10).replace('.', ','),
@@ -590,9 +959,13 @@ function SettingsCard({
   const unsaved = settings.returnFeeMillimes === null
 
   return (
-    <Card title="Hypothèses" hint="Laisser vide = inconnu (jamais compté à 0). Taper 0 si c'est gratuit.">
+    <Card hint="Laisser vide = inconnu (jamais compté à 0). Taper 0 si c'est gratuit.">
       <div className="grid grid-cols-2 gap-2">
-        {field('rate', '1 AED vaut', '0,81', 'DT')}
+        {field('chef', 'Chef / jour', '70', 'DT')}
+        {field('confirmation', 'Confirmation / jour', '30', 'DT')}
+        {field('otherCharge', 'Autres charges / jour', '0', 'DT')}
+        <span />
+        {field('rate', '1 AED débité (TVA + frais banque)', '0,985', 'DT')}
         {field('retour', 'Colis retourné', '8', 'DT')}
         {field('tpe', 'Team Parcel / colis', '8', 'DT')}
         {field('jetpack', 'Jetpack / colis', '8', 'DT')}
@@ -635,6 +1008,11 @@ function SettingsCard({
                 label: dtToMillimes(f.label),
                 card: dtToMillimes(f.card),
               },
+              dailyCharges: {
+                chef: dtToMillimes(f.chef),
+                confirmation: dtToMillimes(f.confirmation),
+                other: dtToMillimes(f.otherCharge),
+              },
               costRateHypothesis: hyp !== null && Number.isFinite(hyp) ? hyp : null,
             })
           }
@@ -673,7 +1051,6 @@ function CostsCard({
 
   return (
     <Card
-      title="Coût matière au kilo"
       hint="Visible seulement ici, derrière le code. Cochez « hors bénéfice » pour un produit vendu pour quelqu'un d'autre."
     >
       <table className="w-full text-[13px] tabular-nums">

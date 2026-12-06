@@ -352,3 +352,12 @@ describe("un bouton-lien refusé ne coûte jamais la notification", () => {
     expect(recus).toHaveLength(1);
   });
 });
+
+import { historyLine } from "./telegram";
+describe("historyLine", () => {
+  it("avertit en rouge un client qui a renvoyé ou annulé", () => {
+    expect(historyLine({ delivered: 0, returned: 1, cancelled: 2, inProgress: 0, level: "red" })).toContain("رجّع 1 طرد");
+    expect(historyLine({ delivered: 2, returned: 0, cancelled: 0, inProgress: 0, level: "green" })).toContain("2");
+    expect(historyLine(null)).toBeNull();
+  });
+});

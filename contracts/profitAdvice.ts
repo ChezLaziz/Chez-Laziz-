@@ -108,7 +108,7 @@ export function buildAdvice(report: ProfitReport, settings: ProfitSettings): Adv
     out.push({
       level: "info",
       title: `${c.inProgress} commandes pas encore livrées`,
-      detail: `${pct(pendingShare)} des commandes sont encore en cours : le bénéfice réalisé est sous-estimé. Regardez la colonne « Si tout est livré » pour le plafond.`,
+      detail: `${pct(pendingShare)} des commandes sont encore en cours : le bénéfice réalisé est sous-estimé. La colonne « Prévu » les compte au taux de livraison réel.`,
     });
   }
 
