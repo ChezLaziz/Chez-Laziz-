@@ -5,6 +5,9 @@ import { assertAdmin } from "./queries/admin";
 import { PRESET_RANGES, resolveCustom, resolvePreset } from "./queries/analytics";
 import { getProfit, saveProfitSettings, updateAdSpend } from "./queries/profit";
 import { assertProfitUnlocked, confirmSetup, lockStatus, startSetup, unlock } from "./queries/profitLock";
+import { askMaher, treasurySummary, updateTreasury } from "./queries/maher";
+import { MOVEMENT_CATEGORIES } from "@contracts/treasury";
+import { syncMetaSpend } from "./lib/metaAds";
 
 /** Toute lecture ou écriture du bénéfice passe deux contrôles : la session
  * admin, puis le code de l'appli d'authentification (voir profitLock.ts). */
@@ -74,6 +77,7 @@ export const profitRouter = createRouter({
           packaging: z.object({ box1kg: millimes, box500g: millimes, sticker: millimes, bag: millimes, outerBag: millimes, label: millimes, card: millimes }),
           productCosts: z.record(z.string().regex(/^\d+$/), z.number().int().min(0).max(100_000_000)),
           excludedProductIds: z.array(z.number().int()).max(500).nullable(),
+          dailyCharges: z.object({ chef: millimes, confirmation: millimes, other: millimes }),
           costRateHypothesis: z.number().min(0).max(1).nullable(),
         }),
       }),
@@ -94,6 +98,7 @@ export const profitRouter = createRouter({
         amountCents: z.number().int().min(0).max(1_000_000_000),
         currency: z.enum(["AED", "TND"]),
         note: z.string().max(80).optional(),
+        adLabel: z.string().max(120).optional(),
       }),
     )
     .mutation(async ({ input }) => {
@@ -106,6 +111,7 @@ export const profitRouter = createRouter({
         amountCents: input.amountCents,
         currency: input.currency,
         note: input.note,
+        adLabel: input.adLabel || undefined,
       };
       await updateAdSpend((list) => [...list, entry]);
       return { ok: true };
@@ -117,5 +123,72 @@ export const profitRouter = createRouter({
       await assertAccess(input.token, input.unlock);
       await updateAdSpend((list) => list.filter((e) => e.id !== input.id));
       return { ok: true };
+    }),
+
+  /** Trésorerie : solde, mouvements, ce que Jetpack doit encore reverser. */
+  treasury: publicQuery
+    .input(z.object({ token: z.string(), unlock: z.string().optional() }))
+    .query(async ({ input }) => {
+      await assertAccess(input.token, input.unlock);
+      return treasurySummary();
+    }),
+
+  setOpening: publicQuery
+    .input(z.object({ token: z.string(), unlock: z.string().optional(), amountMillimes: z.number().int().min(-1e9).max(1e9), date: day }))
+    .mutation(async ({ input }) => {
+      await assertAccess(input.token, input.unlock);
+      await updateTreasury((t) => ({ ...t, openingMillimes: input.amountMillimes, openingDate: input.date }));
+      return { ok: true };
+    }),
+
+  addMovement: publicQuery
+    .input(
+      z.object({
+        token: z.string(),
+        unlock: z.string().optional(),
+        date: day,
+        amountMillimes: z.number().int().min(-1e9).max(1e9),
+        category: z.enum(MOVEMENT_CATEGORIES),
+        note: z.string().max(80).optional(),
+      }),
+    )
+    .mutation(async ({ input }) => {
+      await assertAccess(input.token, input.unlock);
+      const m = { id: randomUUID(), date: input.date, amountMillimes: input.amountMillimes, category: input.category, note: input.note };
+      await updateTreasury((t) => ({ ...t, movements: [...t.movements, m] }));
+      return { ok: true };
+    }),
+
+  deleteMovement: publicQuery
+    .input(z.object({ token: z.string(), unlock: z.string().optional(), id: z.string() }))
+    .mutation(async ({ input }) => {
+      await assertAccess(input.token, input.unlock);
+      await updateTreasury((t) => ({ ...t, movements: t.movements.filter((m) => m.id !== input.id) }));
+      return { ok: true };
+    }),
+
+  /** Maher : une question, la conversation récente, la période affichée. */
+  maher: publicQuery
+    .input(
+      z.object({
+        token: z.string(),
+        unlock: z.string().optional(),
+        period: periodInput,
+        messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().min(1).max(4000) })).min(1).max(30),
+      }),
+    )
+    .mutation(async ({ input }) => {
+      await assertAccess(input.token, input.unlock);
+      const p = input.period;
+      const periods = p.start && p.end ? resolveCustom(p.start, p.end) : resolvePreset(p.preset ?? "30d");
+      return { reply: await askMaher(periods.current, input.messages) };
+    }),
+
+  /** Relance la synchro Meta tout de suite (sinon : toutes les heures). */
+  metaSync: publicQuery
+    .input(z.object({ token: z.string(), unlock: z.string().optional() }))
+    .mutation(async ({ input }) => {
+      await assertAccess(input.token, input.unlock);
+      return syncMetaSpend(7);
     }),
 });
