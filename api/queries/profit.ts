@@ -16,8 +16,11 @@ import {
   type ProfitSettings,
 } from "@contracts/profit";
 import { buildAdvice } from "@contracts/profitAdvice";
+import { RETURNED_ORDERS_KEY, parseReturnedIds } from "@contracts/customerHistory";
+import { META_SPEND_KEY, parseMetaSpend } from "@contracts/metaSpend";
+import { metaConfigured } from "../lib/metaAds";
 
-function parseItems(json: string): OrderItem[] {
+export function parseItems(json: string): OrderItem[] {
   try {
     const v = JSON.parse(json);
     return Array.isArray(v) ? v : [];
@@ -26,7 +29,7 @@ function parseItems(json: string): OrderItem[] {
   }
 }
 
-type CatalogRow = { id: number; name: string; priceMillimes: number };
+export type CatalogRow = { id: number; name: string; priceMillimes: number };
 
 /** Ramène une commande à ce que le bénéfice regarde, en retirant les
  * produits exclus (vendus pour la sœur du chef). Rend null si la commande
@@ -36,7 +39,7 @@ type CatalogRow = { id: number; name: string; priceMillimes: number };
  * les retrouve par nom exact dans le catalogue, noms que contracts/packs.ts
  * interdit de renommer. */
 export function toProfitOrder(
-  o: { status: string; subtotalMillimes: number; deliveryFeeMillimes: number; carrier: string | null; shipped: boolean; items: OrderItem[] },
+  o: { status: string; subtotalMillimes: number; deliveryFeeMillimes: number; carrier: string | null; shipped: boolean; items: OrderItem[]; adLabel?: string | null },
   catalog: CatalogRow[],
   costs: Record<string, number>,
   excluded: Set<number>,
@@ -97,12 +100,32 @@ export function toProfitOrder(
     shipped: o.shipped,
     productCostMillimes: cost,
     boxes: { box1kg, box500g },
+    adLabel: o.adLabel ?? null,
   };
 }
 
+/** Commandes signalées « retour » à la main (livrées sur le papier,
+ * revenues en vrai). Elles comptent comme des retours partout. */
+export async function readReturnedIds(): Promise<number[]> {
+  return parseReturnedIds(await readSetting(RETURNED_ORDERS_KEY));
+}
+
+export async function setReturned(id: number, returned: boolean): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const before = await readSetting(RETURNED_ORDERS_KEY);
+    const set = new Set(parseReturnedIds(before));
+    if (returned) set.add(id);
+    else set.delete(id);
+    if (await swapSetting(RETURNED_ORDERS_KEY, before, JSON.stringify(Array.from(set)))) return;
+  }
+  throw new Error("Enregistrement impossible, réessayez.");
+}
+
 async function fetchProfitOrders(period: Period, settings: ProfitSettings, catalog: CatalogRow[]): Promise<ProfitOrder[]> {
+  const returnedIds = new Set(await readReturnedIds());
   const rows = await getDb()
     .select({
+      id: orders.id,
       status: orders.status,
       paymentStatus: orders.paymentStatus,
       subtotalMillimes: orders.subtotalMillimes,
@@ -110,6 +133,7 @@ async function fetchProfitOrders(period: Period, settings: ProfitSettings, catal
       carrier: orders.carrier,
       trackingNumber: orders.trackingNumber,
       items: orders.items,
+      adLabel: orders.acquisitionContent,
     })
     .from(orders)
     .where(and(gte(orders.createdAt, period.start), lt(orders.createdAt, period.end)));
@@ -119,14 +143,16 @@ async function fetchProfitOrders(period: Period, settings: ProfitSettings, catal
   for (const r of rows) {
     // Un paiement rejeté (ancien D17) n'a jamais été une vente.
     if (r.paymentStatus === "rejected") continue;
+    const forcedReturn = returnedIds.has(r.id);
     const o = toProfitOrder(
       {
-        status: r.status,
+        status: forcedReturn ? "annulee" : r.status,
         subtotalMillimes: r.subtotalMillimes,
         deliveryFeeMillimes: r.deliveryFeeMillimes,
         carrier: r.carrier,
-        shipped: r.trackingNumber !== null || r.carrier !== null,
+        shipped: forcedReturn || r.trackingNumber !== null || r.carrier !== null,
         items: parseItems(r.items),
+        adLabel: r.adLabel,
       },
       catalog,
       settings.productCosts,
@@ -143,26 +169,81 @@ export function excludedIds(settings: ProfitSettings, catalog: CatalogRow[]): Se
 }
 
 export async function getProfit(period: Period) {
-  const [settingsRaw, spendRaw, catalog] = await Promise.all([
+  const [settingsRaw, spendRaw, catalog, metaRaw] = await Promise.all([
     readSetting(PROFIT_SETTINGS_KEY),
     readSetting(PROFIT_AD_SPEND_KEY),
     getDb()
       .select({ id: products.id, name: products.name, priceMillimes: products.priceMillimes })
       .from(products)
       .orderBy(products.priceMillimes),
+    readSetting(META_SPEND_KEY),
   ]);
   const settings = parseProfitSettings(settingsRaw);
-  const profitOrders = await fetchProfitOrders(period, settings, catalog);
+  const [profitOrders, history] = await Promise.all([
+    fetchProfitOrders(period, settings, catalog),
+    deliveryHistory(),
+  ]);
   const excluded = excludedIds(settings, catalog);
-  const entries = parseAdSpend(spendRaw).sort((a, b) => (a.from < b.from ? 1 : -1));
-  const report = computeProfit(profitOrders, settings, entries, daysInPeriod(period));
+  const manual = parseAdSpend(spendRaw).sort((a, b) => (a.from < b.from ? 1 : -1));
+  const meta = parseMetaSpend(metaRaw);
+  const entries = combinedAdSpend(manual, meta);
+  const report = computeProfit(profitOrders, settings, entries, daysInPeriod(period), history.rate);
   return {
     settings,
-    entries,
+    entries: manual,
+    meta: {
+      configured: metaConfigured(),
+      syncedAt: meta.syncedAt,
+      error: meta.error ?? null,
+      firstDay: Object.keys(meta.days).sort()[0] ?? null,
+    },
     report,
     advice: buildAdvice(report, settings),
     // Catalogue pour la saisie des coûts, avec ce qui est exclu.
     catalog: catalog.map((p) => ({ ...p, excluded: excluded.has(p.id) })),
+    adLabels: history.adLabels,
+  };
+}
+
+/** La dépense pub qui compte : Meta (automatique) pour les jours qu'il
+ * couvre, la saisie à la main pour les jours d'avant. Jamais les deux sur le
+ * même jour, sinon la pub serait comptée deux fois. */
+export function combinedAdSpend(manual: AdSpendEntry[], meta: ReturnType<typeof parseMetaSpend>): AdSpendEntry[] {
+  const days = Object.keys(meta.days).sort();
+  if (days.length === 0) return manual;
+  const firstMeta = days[0];
+  const currency = meta.currency === "TND" ? "TND" : "AED";
+  const fromMeta: AdSpendEntry[] = [];
+  for (const d of days) {
+    for (const [ad, cents] of Object.entries(meta.days[d])) {
+      fromMeta.push({ id: `meta:${d}:${ad}`, from: d, to: d, amountCents: cents, currency, adLabel: ad, note: "Meta" });
+    }
+  }
+  // Les saisies à la main gardées : seulement celles d'avant Meta.
+  return [...manual.filter((e) => e.to < firstMeta), ...fromMeta];
+}
+
+/** Taux de livraison sur TOUT l'historique (livrés ÷ livrés + retours), et
+ * les étiquettes de pub déjà vues sur des commandes. */
+async function deliveryHistory(): Promise<{ rate: number | null; adLabels: string[] }> {
+  const [rows, returnedIds] = await Promise.all([
+    getDb()
+      .select({ id: orders.id, status: orders.status, carrier: orders.carrier, tracking: orders.trackingNumber, label: orders.acquisitionContent })
+      .from(orders),
+    readReturnedIds(),
+  ]);
+  const forced = new Set(returnedIds);
+  let delivered = 0;
+  let returned = 0;
+  const labels = new Map<string, number>();
+  for (const r of rows) {
+    if (forced.has(r.id) || (r.status === "annulee" && (r.carrier !== null || r.tracking !== null))) returned++;
+    else if (r.status === "terminee") delivered++;
+    if (r.label) labels.set(r.label, (labels.get(r.label) ?? 0) + 1);
+  }
+  return {
+    rate: delivered + returned >= 15 ? delivered / (delivered + returned) : null,
+    adLabels: Array.from(labels.entries()).sort((a, b) => b[1] - a[1]).map(([l]) => l).slice(0, 40),
   };
 }
 
