@@ -117,7 +117,7 @@ export function buildAdvice(report: ProfitReport, settings: ProfitSettings): Adv
     out.push({
       level: "info",
       title: "Le bénéfice net attend le coût des makroudh",
-      detail: `Il reste ${dt(r.beforeProductCostMillimes / delivered)} DT par commande pour payer les makroudh. Saisissez le coût au kilo dans Produits, ou une hypothèse en % ci-dessous.`,
+      detail: `Il reste ${dt(r.beforeProductCostMillimes / delivered)} DT par commande pour payer les makroudh. Saisissez le coût au kilo dans « Coût matière au kilo », en bas de la page.`,
     });
   }
 
