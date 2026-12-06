@@ -1,5 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import qrcode from 'qrcode-generator'
 import { trpc } from '@/providers/trpc'
+import type { Advice } from '@contracts/profitAdvice'
 import {
   MISSING_LABELS,
   type ProfitReport,
@@ -38,15 +40,156 @@ function todayKey(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+/** Jeton d'ouverture de la page, gardé pour l'onglet seulement : fermer le
+ * navigateur referme la page Bénéfice. */
+const UNLOCK_KEY = 'chezlaziz.profitUnlock'
+function readUnlock(): string | null {
+  try {
+    return sessionStorage.getItem(UNLOCK_KEY)
+  } catch {
+    return null
+  }
+}
+function writeUnlock(v: string | null) {
+  try {
+    if (v) sessionStorage.setItem(UNLOCK_KEY, v)
+    else sessionStorage.removeItem(UNLOCK_KEY)
+  } catch {
+    /* navigation privée : la page redemandera le code */
+  }
+}
+
 export default function ProfitPage({ token, period }: { token: string; period: DashboardPeriod }) {
+  const [unlock, setUnlock] = useState<string | null>(readUnlock)
+  const status = trpc.profit.lockStatus.useQuery({ token })
+
+  const open = (v: string | null) => {
+    writeUnlock(v)
+    setUnlock(v)
+  }
+
+  if (status.isError) return <ErrorState label="Impossible de vérifier le verrou." />
+  if (status.isLoading || !status.data) return <Skeleton className="h-[320px] rounded-xl" />
+  if (!status.data.enrolled) return <SetupGate token={token} onDone={(u) => { open(u); void status.refetch() }} />
+  if (!unlock) return <UnlockGate token={token} onDone={open} />
+  return <ProfitBoard token={token} unlock={unlock} period={period} onLock={() => open(null)} />
+}
+
+/* ------------------------------ Verrou ------------------------------ */
+
+function CodeInput({ onSubmit, busy, error }: { onSubmit: (code: string) => void; busy: boolean; error: string | null }) {
+  const [code, setCode] = useState('')
+  return (
+    <form
+      className="mt-4 flex flex-wrap items-center gap-2"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (code.length === 6) onSubmit(code)
+      }}
+    >
+      <input
+        autoFocus
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        maxLength={6}
+        placeholder="123456"
+        className="w-[160px] rounded-lg border border-[#e2dcd4] bg-white px-3 py-2 text-center text-[20px] tracking-[0.3em] text-ink tabular-nums outline-none focus:border-ink/40"
+        value={code}
+        onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+      />
+      <button className={BTN} disabled={code.length !== 6 || busy}>
+        Ouvrir
+      </button>
+      {error && <p className="w-full text-[12.5px] text-[#b3303f]">{error}</p>}
+    </form>
+  )
+}
+
+function SetupGate({ token, onDone }: { token: string; onDone: (unlock: string) => void }) {
+  const start = trpc.profit.startSetup.useMutation()
+  const confirm = trpc.profit.confirmSetup.useMutation({ onSuccess: (r) => onDone(r.unlock) })
+  const qr = useMemo(() => {
+    if (!start.data) return null
+    const q = qrcode(0, 'M')
+    q.addData(start.data.url)
+    q.make()
+    return q.createDataURL(6, 2)
+  }, [start.data])
+
+  return (
+    <div className="mx-auto max-w-[520px]">
+      <Card title="Protéger la page Bénéfice" hint="Une seule fois : ensuite il faudra le code de votre téléphone pour l'ouvrir.">
+        {!start.data ? (
+          <>
+            <ol className="list-decimal space-y-1 pl-5 text-[13px] leading-snug text-ink/75">
+              <li>Installez Google Authenticator (ou Microsoft Authenticator) sur votre téléphone.</li>
+              <li>Cliquez ci-dessous, scannez le QR code avec l'appli.</li>
+              <li>Tapez le code à 6 chiffres qu'elle affiche.</li>
+            </ol>
+            <button className={`${BTN} mt-4`} disabled={start.isPending} onClick={() => start.mutate({ token })}>
+              Afficher le QR code
+            </button>
+            {start.error && <p className="mt-2 text-[12.5px] text-[#b3303f]">{start.error.message}</p>}
+          </>
+        ) : (
+          <>
+            {qr && <img src={qr} alt="QR code à scanner" className="mx-auto block h-[220px] w-[220px] [image-rendering:pixelated]" />}
+            <p className="mt-2 text-center text-[11.5px] text-ink/45">
+              Scan impossible ? Saisissez cette clé dans l'appli :
+              <span className="mt-1 block select-all break-all font-mono text-[12px] text-ink/70">{start.data.secret}</span>
+            </p>
+            <CodeInput
+              busy={confirm.isPending}
+              error={confirm.error?.message ?? null}
+              onSubmit={(code) => confirm.mutate({ token, code })}
+            />
+          </>
+        )}
+      </Card>
+    </div>
+  )
+}
+
+function UnlockGate({ token, onDone }: { token: string; onDone: (unlock: string) => void }) {
+  const u = trpc.profit.unlock.useMutation({ onSuccess: (r) => onDone(r.unlock) })
+  return (
+    <div className="mx-auto max-w-[420px]">
+      <Card title="Page verrouillée" hint="Ouvrez Google Authenticator et tapez le code « Chez Laziz ».">
+        <CodeInput busy={u.isPending} error={u.error?.message ?? null} onSubmit={(code) => u.mutate({ token, code })} />
+      </Card>
+    </div>
+  )
+}
+
+/* ------------------------------ Page ouverte ------------------------------ */
+
+function ProfitBoard({
+  token,
+  unlock,
+  period,
+  onLock,
+}: {
+  token: string
+  unlock: string
+  period: DashboardPeriod
+  onLock: () => void
+}) {
   const utils = trpc.useUtils()
-  const q = trpc.profit.get.useQuery({ token, period: periodInput(period) })
+  const q = trpc.profit.get.useQuery({ token, unlock, period: periodInput(period) }, { retry: false })
   const refresh = { onSuccess: () => void utils.profit.get.invalidate() }
   const saveSettings = trpc.profit.saveSettings.useMutation(refresh)
   const addSpend = trpc.profit.addAdSpend.useMutation(refresh)
   const delSpend = trpc.profit.deleteAdSpend.useMutation(refresh)
+  // Ouverture expirée (12 h) ou verrou changé : on redemande le code.
+  const expired = q.error?.data?.code === 'FORBIDDEN'
+  useEffect(() => {
+    if (expired) onLock()
+  }, [expired, onLock])
 
-  if (q.isError) return <ErrorState label="Impossible de calculer le bénéfice." />
+  if (q.isError) {
+    if (expired) return null
+    return <ErrorState label="Impossible de calculer le bénéfice." />
+  }
   if (q.isLoading || !q.data) {
     return (
       <div className="space-y-4">
@@ -56,11 +199,17 @@ export default function ProfitPage({ token, period }: { token: string; period: D
     )
   }
 
-  const { report, settings, entries } = q.data
+  const { report, settings, entries, advice } = q.data
 
   return (
     <div className="space-y-4">
+      <div className="flex justify-end">
+        <button className="text-[12.5px] text-ink/50 hover:text-ink" onClick={onLock}>
+          Verrouiller la page
+        </button>
+      </div>
       <Headline report={report} />
+      <AdviceCard advice={advice} />
       <div className="grid gap-4 lg:grid-cols-5">
         <div className="lg:col-span-3">
           <Statement report={report} />
@@ -71,19 +220,45 @@ export default function ProfitPage({ token, period }: { token: string; period: D
             report={report}
             busy={addSpend.isPending || delSpend.isPending}
             error={addSpend.error?.message ?? null}
-            onAdd={(e) => addSpend.mutate({ token, ...e })}
-            onDelete={(id) => delSpend.mutate({ token, id })}
+            onAdd={(e) => addSpend.mutate({ token, unlock, ...e })}
+            onDelete={(id) => delSpend.mutate({ token, unlock, id })}
           />
           <SettingsCard
             key={JSON.stringify(settings)}
             settings={settings}
             saving={saveSettings.isPending}
             saved={saveSettings.isSuccess}
-            onSave={(st) => saveSettings.mutate({ token, settings: st })}
+            onSave={(st) => saveSettings.mutate({ token, unlock, settings: st })}
           />
         </div>
       </div>
     </div>
+  )
+}
+
+/* ------------------------------ À améliorer ------------------------------ */
+
+const LEVEL_STYLE: Record<Advice['level'], { dot: string; label: string }> = {
+  urgent: { dot: 'bg-[#b3303f]', label: 'Urgent' },
+  attention: { dot: 'bg-[#c98a1b]', label: 'À regarder' },
+  info: { dot: 'bg-ink/30', label: 'Info' },
+}
+
+function AdviceCard({ advice }: { advice: Advice[] }) {
+  return (
+    <Card title="À améliorer" hint="Calculé sur la période choisie, du plus coûteux au moins coûteux.">
+      <ul className="divide-y divide-[#f0ece6]">
+        {advice.map((a) => (
+          <li key={a.title} className="flex gap-3 py-2.5 first:pt-0 last:pb-0">
+            <span className={`mt-[6px] h-2 w-2 shrink-0 rounded-full ${LEVEL_STYLE[a.level].dot}`} aria-label={LEVEL_STYLE[a.level].label} />
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-semibold leading-snug text-ink">{a.title}</p>
+              <p className="mt-0.5 text-[12.5px] leading-snug text-ink/65">{a.detail}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Card>
   )
 }
 
@@ -120,7 +295,7 @@ function Headline({ report }: { report: ProfitReport }) {
           unit={unit(perOrder)}
           detail={
             !net && perOrder !== null && avgBasket
-              ? `rentable si les makroudh coûtent moins de ${Math.round((perOrder / avgBasket) * 100)} % du prix`
+              ? `rentable si makroudh < ${Math.round((perOrder / avgBasket) * 100)} % du prix`
               : undefined
           }
         />
