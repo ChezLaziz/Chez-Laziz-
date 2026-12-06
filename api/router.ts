@@ -9,6 +9,7 @@ import { galleryRouter } from "./galleryRouter";
 import { contentRouter } from "./contentRouter";
 import { suiviRouter } from "./suiviRouter";
 import { offresRouter } from "./offresRouter";
+import { profitRouter } from "./profitRouter";
 
 export const appRouter = createRouter({
   ping: publicQuery.query(() => ({ ok: true, ts: Date.now() })),
@@ -23,6 +24,7 @@ export const appRouter = createRouter({
   content: contentRouter,
   suivi: suiviRouter,
   offres: offresRouter,
+  profit: profitRouter,
 });
 
 export type AppRouter = typeof appRouter;

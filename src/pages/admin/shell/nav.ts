@@ -26,6 +26,7 @@
 
 export type NavId =
   | 'apercu'
+  | 'benefice'
   | 'commandes'
   | 'suivi'
   | 'jetpack'
@@ -38,7 +39,14 @@ export type NavId =
 export const NAV_GROUPS: { group: string; items: { id: NavId; label: string }[] }[] = [
   {
     group: 'Pilotage',
-    items: [{ id: 'apercu', label: 'Tableau de bord' }],
+    items: [
+      { id: 'apercu', label: 'Tableau de bord' },
+      // Pas l'ancienne « Rentabilité » : celle-ci attendait des coûts de
+      // revient que personne ne saisissait. Le bénéfice part de ce qu'on
+      // sait (pub, transporteur, emballage) et dit combien il reste pour
+      // payer les makroudh tant que leur coût n'est pas saisi.
+      { id: 'benefice', label: 'Bénéfice' },
+    ],
   },
   {
     group: 'Gestion',
@@ -70,4 +78,4 @@ export const NAV_GROUPS: { group: string; items: { id: NavId; label: string }[] 
 /** Pages qui montrent le sélecteur de période. Les pages de gestion ne le
  * montrent pas — filtrer un formulaire de réglages sur « 7 derniers jours »
  * n'aurait aucun sens. */
-export const ANALYTICS_PAGES = new Set<NavId>(['apercu'])
+export const ANALYTICS_PAGES = new Set<NavId>(['apercu', 'benefice'])

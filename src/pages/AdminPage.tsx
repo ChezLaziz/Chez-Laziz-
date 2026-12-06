@@ -14,6 +14,7 @@ import OverviewPage from './admin/pages/OverviewPage'
 import OrdersPage from './admin/pages/OrdersPage'
 import SuiviPage from './admin/pages/SuiviPage'
 import JetpackPage from './admin/pages/JetpackPage'
+import ProfitPage from './admin/pages/ProfitPage'
 import OffresPage from './admin/pages/OffresPage'
 import { useOverview } from './admin/useOverview'
 
@@ -1762,6 +1763,7 @@ export default function AdminPage() {
           onGoToCatalogue={() => setTab('catalogue')}
         />
       )}
+      {tab === 'benefice' && <ProfitPage token={token} period={period} />}
       {tab === 'commandes' && (
         <OrdersPage token={token} statusFilter={orderFilter} onClearFilter={() => setOrderFilter(null)} />
       )}
