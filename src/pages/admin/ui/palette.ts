@@ -124,6 +124,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   google: 'Google',
   direct: 'Direct',
   autre: 'Autres',
+  telephone: 'Téléphone',
 }
 
 export function sourceLabel(source: string): string {
