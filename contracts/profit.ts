@@ -38,6 +38,10 @@ export type ProfitSettings = {
     bag: number | null;
     /** Sac plastique extérieur, mis autour de la boîte fermée. */
     outerBag: number | null;
+    /** Par COMMANDE, pas par boîte : le bordereau du transporteur imprimé
+     * et collé sur le colis, et la carte de remerciement glissée dedans. */
+    label: number | null;
+    card: number | null;
   };
   /** Coût matière au kilo, par identifiant de produit. Gardé ICI, derrière
    * le verrou, et pas dans la fiche produit : la liste publique des
@@ -57,7 +61,7 @@ export const EMPTY_PROFIT_SETTINGS: ProfitSettings = {
   aedToTndMillimes: null,
   carrierFeeMillimes: { tpe: null, jetpack: null, autre: null },
   returnFeeMillimes: null,
-  packaging: { box1kg: null, box500g: null, sticker: null, bag: null, outerBag: null },
+  packaging: { box1kg: null, box500g: null, sticker: null, bag: null, outerBag: null, label: null, card: null },
   productCosts: {},
   excludedProductIds: null,
   costRateHypothesis: null,
@@ -128,6 +132,8 @@ export function parseProfitSettings(raw: string | null): ProfitSettings {
         sticker: num(v.packaging?.sticker),
         bag: num(v.packaging?.bag),
         outerBag: num(v.packaging?.outerBag),
+        label: num(v.packaging?.label),
+        card: num(v.packaging?.card),
       },
       productCosts: Object.fromEntries(
         Object.entries(v.productCosts ?? {}).filter(([, c]) => num(c) !== null),
@@ -300,14 +306,13 @@ export function computeScenario(
   }
 
   let packaging: number | null = 0;
-  const { box1kg, box500g, sticker, bag, outerBag } = s.packaging;
+  const { box1kg, box500g, sticker, bag, outerBag, label, card } = s.packaging;
   for (const o of [...delivered, ...returned]) {
     const n = o.boxes.box1kg + o.boxes.box500g;
-    if (n === 0) continue;
     if (
-      sticker === null ||
-      bag === null ||
-      outerBag === null ||
+      label === null ||
+      card === null ||
+      (n > 0 && (sticker === null || bag === null || outerBag === null)) ||
       (o.boxes.box1kg > 0 && box1kg === null) ||
       (o.boxes.box500g > 0 && box500g === null)
     ) {
@@ -316,7 +321,12 @@ export function computeScenario(
       continue;
     }
     if (packaging !== null) {
-      packaging += o.boxes.box1kg * (box1kg ?? 0) + o.boxes.box500g * (box500g ?? 0) + n * (sticker + bag + outerBag);
+      packaging +=
+        label +
+        card +
+        o.boxes.box1kg * (box1kg ?? 0) +
+        o.boxes.box500g * (box500g ?? 0) +
+        n * ((sticker ?? 0) + (bag ?? 0) + (outerBag ?? 0));
     }
   }
 
@@ -403,6 +413,6 @@ export const MISSING_LABELS: Record<ProfitMissing, string> = {
   taux_aed: "le taux AED → DT",
   frais_transporteur: "les frais du transporteur par colis",
   frais_retour: "le coût d'un colis retourné",
-  emballage: "le prix des boîtes, du sticker et des sachets",
+  emballage: "le prix de l'emballage (boîtes, sticker, sachets, bordereau, carte)",
   cout_produit: "le coût des makroudh",
 };
