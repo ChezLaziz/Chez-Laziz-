@@ -11,6 +11,8 @@ import {
   computeProfit,
   parseAdSpend,
   parseProfitSettings,
+  withOwnerDefaults,
+  daysBetween,
   type AdSpendEntry,
   type ProfitOrder,
   type ProfitSettings,
@@ -121,7 +123,14 @@ export async function setReturned(id: number, returned: boolean): Promise<void> 
   throw new Error("Enregistrement impossible, réessayez.");
 }
 
-async function fetchProfitOrders(period: Period, settings: ProfitSettings, catalog: CatalogRow[]): Promise<ProfitOrder[]> {
+/** Les commandes d'une plage, ramenées à ce que le bénéfice regarde, avec
+ * leur jour de création à Tunis (pour le relevé par mois). */
+async function fetchDatedProfitOrders(
+  start: Date,
+  end: Date,
+  settings: ProfitSettings,
+  catalog: CatalogRow[],
+): Promise<{ day: string; order: ProfitOrder }[]> {
   const returnedIds = new Set(await readReturnedIds());
   const rows = await getDb()
     .select({
@@ -134,12 +143,13 @@ async function fetchProfitOrders(period: Period, settings: ProfitSettings, catal
       trackingNumber: orders.trackingNumber,
       items: orders.items,
       adLabel: orders.acquisitionContent,
+      createdAt: orders.createdAt,
     })
     .from(orders)
-    .where(and(gte(orders.createdAt, period.start), lt(orders.createdAt, period.end)));
+    .where(and(gte(orders.createdAt, start), lt(orders.createdAt, end)));
 
   const excluded = excludedIds(settings, catalog);
-  const out: ProfitOrder[] = [];
+  const out: { day: string; order: ProfitOrder }[] = [];
   for (const r of rows) {
     // Un paiement rejeté (ancien D17) n'a jamais été une vente.
     if (r.paymentStatus === "rejected") continue;
@@ -158,10 +168,41 @@ async function fetchProfitOrders(period: Period, settings: ProfitSettings, catal
       settings.productCosts,
       excluded,
     );
-    if (o) out.push(o);
+    if (o) out.push({ day: tunisDay(new Date(r.createdAt)), order: o });
   }
   return out;
 }
+
+const tunisDay = (t: Date) => new Date(t.getTime() + 3600_000).toISOString().slice(0, 10);
+
+async function fetchProfitOrders(period: Period, settings: ProfitSettings, catalog: CatalogRow[]): Promise<ProfitOrder[]> {
+  return (await fetchDatedProfitOrders(period.start, period.end, settings, catalog)).map((x) => x.order);
+}
+
+/** Relevé mois par mois depuis la première commande, avec EXACTEMENT le même
+ * calcul que la page (computeProfit) : pub du mois, salaires des jours du
+ * mois (jusqu'à aujourd'hui pour le mois en cours), retours, emballage. */
+async function monthlyStatement(settings: ProfitSettings, catalog: CatalogRow[], entries: AdSpendEntry[], rate: number | null) {
+  const all = await fetchDatedProfitOrders(new Date("2020-01-01T00:00:00Z"), new Date(Date.now() + 86400_000), settings, catalog);
+  const byMonth = new Map<string, ProfitOrder[]>();
+  for (const { day, order } of all) {
+    const m = day.slice(0, 7);
+    if (!byMonth.has(m)) byMonth.set(m, []);
+    byMonth.get(m)!.push(order);
+  }
+  const today = tunisDay(new Date());
+  return Array.from(byMonth.keys())
+    .sort()
+    .reverse()
+    .map((month) => {
+      const [y, mo] = month.split("-").map(Number);
+      const last = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10);
+      const days = daysBetween(`${month}-01`, last < today ? last : today);
+      const r = computeProfit(byMonth.get(month)!, settings, entries, days, rate);
+      return { month, days: days.length, counts: r.counts, realised: r.realised, expected: r.expected, adSpend: r.adSpend };
+    });
+}
+
 
 export function excludedIds(settings: ProfitSettings, catalog: CatalogRow[]): Set<number> {
   if (settings.excludedProductIds !== null) return new Set(settings.excludedProductIds);
@@ -178,7 +219,7 @@ export async function getProfit(period: Period) {
       .orderBy(products.priceMillimes),
     readSetting(META_SPEND_KEY),
   ]);
-  const settings = parseProfitSettings(settingsRaw);
+  const settings = withOwnerDefaults(parseProfitSettings(settingsRaw));
   const [profitOrders, history] = await Promise.all([
     fetchProfitOrders(period, settings, catalog),
     deliveryHistory(),
@@ -188,7 +229,9 @@ export async function getProfit(period: Period) {
   const meta = parseMetaSpend(metaRaw);
   const entries = combinedAdSpend(manual, meta);
   const report = computeProfit(profitOrders, settings, entries, daysInPeriod(period), history.rate);
+  const months = await monthlyStatement(settings, catalog, entries, history.rate);
   return {
+    months,
     settings,
     entries: manual,
     meta: {

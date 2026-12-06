@@ -71,6 +71,33 @@ export const EMPTY_PROFIT_SETTINGS: ProfitSettings = {
   costRateHypothesis: null,
 };
 
+/** Les valeurs données par le propriétaire le 6 déc. 2026. Elles comblent
+ * chaque réglage jamais enregistré, pour que la page compte dès le premier
+ * jour au lieu d'afficher « à saisir » partout. Une valeur enregistrée
+ * l'emporte toujours. Pas de coût de makroudh ici : ce fichier part dans le
+ * site public. */
+export const OWNER_DEFAULTS = {
+  aedToTndMillimes: 985,
+  carrierFeeMillimes: { tpe: 8000, jetpack: 8000, autre: 8000 },
+  returnFeeMillimes: 8000,
+  packaging: { box1kg: 200, box500g: 150, sticker: 350, bag: 45, outerBag: 100, label: 500, card: 200 },
+  dailyCharges: { chef: 70000, confirmation: 30000, other: 0 },
+} as const;
+
+export function withOwnerDefaults(s: ProfitSettings): ProfitSettings {
+  const d = OWNER_DEFAULTS;
+  const pick = <K extends string>(cur: Record<K, number | null>, def: Record<K, number>) =>
+    Object.fromEntries(Object.keys(def).map((k) => [k, cur[k as K] ?? def[k as K]])) as Record<K, number>;
+  return {
+    ...s,
+    aedToTndMillimes: s.aedToTndMillimes ?? d.aedToTndMillimes,
+    carrierFeeMillimes: pick(s.carrierFeeMillimes, d.carrierFeeMillimes),
+    returnFeeMillimes: s.returnFeeMillimes ?? d.returnFeeMillimes,
+    packaging: pick(s.packaging, d.packaging),
+    dailyCharges: pick(s.dailyCharges, d.dailyCharges),
+  };
+}
+
 /** Les produits de la sœur du chef, exclus tant que personne n'a réglé la
  * liste à la main. */
 export const DEFAULT_EXCLUDED_NAMES = ["Zouza caramel", "youyou", "PACK zouzza"];
@@ -225,6 +252,9 @@ export type ProfitScenario = {
   beforeProductCostMillimes: number | null;
   /** Bénéfice net. null si un montant manque. */
   profitMillimes: number | null;
+  /** Ce que les ventes laissent AVANT la pub (matière, emballage, retours
+   * déduits) : connu même quand la dépense pub ne l'est pas. */
+  beforeAdMillimes: number | null;
   /** Salaires et charges fixes de la période (jours × charges du jour). */
   fixedChargesMillimes: number | null;
   /** Ce qui reste au propriétaire : bénéfice net moins les charges fixes. */
@@ -381,6 +411,10 @@ export function computeScenario(
   if (perDay === null) missing.add("salaires");
   const fixed = perDay === null ? null : perDay * periodDayCount;
   const profit = beforeProduct === null || productCost === null ? null : beforeProduct - productCost;
+  const noAd = [carrierCost, returnCost, packaging, productCost];
+  const beforeAd = noAd.some((p) => p === null)
+    ? null
+    : revenue + deliveryCollected - (noAd as number[]).reduce((a, b) => a + b, 0);
 
   return {
     orders: delivered.length,
@@ -394,6 +428,7 @@ export function computeScenario(
     productCostEstimated: estimated,
     beforeProductCostMillimes: beforeProduct,
     profitMillimes: profit,
+    beforeAdMillimes: beforeAd,
     fixedChargesMillimes: fixed,
     ownerMillimes: profit === null || fixed === null ? null : profit - fixed,
     missing: Array.from(missing),
@@ -452,6 +487,7 @@ function blend(B: ProfitScenario, C: ProfitScenario, r: number): ProfitScenario 
     productCostEstimated: B.productCostEstimated || C.productCostEstimated,
     beforeProductCostMillimes: mix(B.beforeProductCostMillimes, C.beforeProductCostMillimes),
     profitMillimes: mix(B.profitMillimes, C.profitMillimes),
+    beforeAdMillimes: mix(B.beforeAdMillimes, C.beforeAdMillimes),
     fixedChargesMillimes: B.fixedChargesMillimes,
     ownerMillimes: mix(B.ownerMillimes, C.ownerMillimes),
     missing: Array.from(new Set([...B.missing, ...C.missing])),
