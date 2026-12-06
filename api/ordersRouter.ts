@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readReturnedIds, setReturned } from "./queries/profit";
 import { delegationsForGovernorate, governorateKey } from "@contracts/delegations";
 import { allDelegations, findDelegation } from "./queries/delegations";
 import { noterAccordOffres } from "./queries/offres";
@@ -94,6 +95,82 @@ const productItemInput = z.object({
 });
 const orderItemInput = z.union([packItemInput, customItemInput, productItemInput]);
 
+/** Les articles d'une commande, prix RECALCULÉS depuis le catalogue —
+ * partagé par la commande du site et la commande téléphone de l'admin. */
+function buildOrderItems(
+  inputItems: z.infer<typeof orderItemInput>[],
+  catalog: Awaited<ReturnType<typeof listAvailableProducts>>,
+): OrderItem[] {
+  const findProduct = (id: number) => {
+    const product = catalog.find((p) => p.id === id);
+    if (!product) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: ORDER_ERROR.produitIndisponible });
+    }
+    return product;
+  };
+  return inputItems.map((i): OrderItem => {
+    // Pack prêt : prix de vente FIXE (contracts/packs.ts), jamais celui du client.
+    if (i.kind === "pack") {
+      const pack = getFixedPack(i.packId);
+        // Le prix d'un pack est figé, mais son CONTENU vient du catalogue :
+      // un makroudh marqué indisponible depuis l'administration laissait
+      // le pack qui le contient en vente, à son prix plein. La commande
+      // partait, encaissable sur le papier, et il fallait rappeler le
+      // client pour lui dire qu'on ne peut pas la préparer.
+      if (!pack || !packIsAvailable(pack, catalog.map((p) => p.name)))
+        throw new TRPCError({ code: "BAD_REQUEST", message: ORDER_ERROR.packIndisponible });
+      return {
+        kind: "pack",
+        packId: pack.id,
+        name: pack.name,
+        weightKg: packWeightKg(pack),
+        qty: i.qty,
+        unitPriceMillimes: pack.priceMillimes,
+        // Avec l'identifiant produit : sans lui, la cuisine rangeait le
+        // makroudh d'un pack et le même makroudh commandé au poids dans
+        // deux seaux différents, avec deux boutons « تم ».
+        contents: packContents(pack).map((c) => ({
+          ...c,
+          productId: catalog.find((p) => p.name === c.name)?.id,
+        })),
+      };
+    }
+    // Custom Pack : 4 produits différents × 500 g + packaging personnalisé,
+    // recalculé ici depuis le catalogue.
+    if (i.kind === "custom") {
+      if (!isValidCustomSelection(i.productIds)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: ORDER_ERROR.customPackTaille,
+        });
+      }
+      const products = i.productIds.map(findProduct);
+      return {
+        kind: "custom",
+        name: CUSTOM_PACK_NAME,
+        weightKg: CUSTOM_PACK_WEIGHT_KG,
+        qty: i.qty,
+        unitPriceMillimes: customPackTotal(products.map((p) => p.priceMillimes)),
+        packagingMillimes: CUSTOM_PACK_PACKAGING_MILLIMES,
+        contents: products.map((p) => ({
+          productId: p.id,
+          name: p.name,
+          weightKg: PACK_ITEM_WEIGHT_KG,
+        })),
+      };
+    }
+    const product = findProduct(i.productId);
+    return {
+      kind: "product",
+      productId: product.id,
+      name: product.name,
+      weightKg: i.weightKg,
+      qty: i.qty,
+      unitPriceMillimes: priceForWeight(product.priceMillimes, i.weightKg),
+    };
+  });
+}
+
 export const ordersRouter = createRouter({
   /** Les délégations d'un gouvernorat, pour le sélecteur de la commande.
    *
@@ -163,74 +240,7 @@ export const ordersRouter = createRouter({
         userAgent: h.get("user-agent"),
       });
       const catalog = await listAvailableProducts();
-      const findProduct = (id: number) => {
-        const product = catalog.find((p) => p.id === id);
-        if (!product) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: ORDER_ERROR.produitIndisponible });
-        }
-        return product;
-      };
-      const items: OrderItem[] = input.items.map((i) => {
-        // Pack prêt : prix de vente FIXE (contracts/packs.ts), jamais celui du client.
-        if (i.kind === "pack") {
-          const pack = getFixedPack(i.packId);
-            // Le prix d'un pack est figé, mais son CONTENU vient du catalogue :
-          // un makroudh marqué indisponible depuis l'administration laissait
-          // le pack qui le contient en vente, à son prix plein. La commande
-          // partait, encaissable sur le papier, et il fallait rappeler le
-          // client pour lui dire qu'on ne peut pas la préparer.
-          if (!pack || !packIsAvailable(pack, catalog.map((p) => p.name)))
-            throw new TRPCError({ code: "BAD_REQUEST", message: ORDER_ERROR.packIndisponible });
-          return {
-            kind: "pack",
-            packId: pack.id,
-            name: pack.name,
-            weightKg: packWeightKg(pack),
-            qty: i.qty,
-            unitPriceMillimes: pack.priceMillimes,
-            // Avec l'identifiant produit : sans lui, la cuisine rangeait le
-            // makroudh d'un pack et le même makroudh commandé au poids dans
-            // deux seaux différents, avec deux boutons « تم ».
-            contents: packContents(pack).map((c) => ({
-              ...c,
-              productId: catalog.find((p) => p.name === c.name)?.id,
-            })),
-          };
-        }
-        // Custom Pack : 4 produits différents × 500 g + packaging personnalisé,
-        // recalculé ici depuis le catalogue.
-        if (i.kind === "custom") {
-          if (!isValidCustomSelection(i.productIds)) {
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: ORDER_ERROR.customPackTaille,
-            });
-          }
-          const products = i.productIds.map(findProduct);
-          return {
-            kind: "custom",
-            name: CUSTOM_PACK_NAME,
-            weightKg: CUSTOM_PACK_WEIGHT_KG,
-            qty: i.qty,
-            unitPriceMillimes: customPackTotal(products.map((p) => p.priceMillimes)),
-            packagingMillimes: CUSTOM_PACK_PACKAGING_MILLIMES,
-            contents: products.map((p) => ({
-              productId: p.id,
-              name: p.name,
-              weightKg: PACK_ITEM_WEIGHT_KG,
-            })),
-          };
-        }
-        const product = findProduct(i.productId);
-        return {
-          kind: "product",
-          productId: product.id,
-          name: product.name,
-          weightKg: i.weightKg,
-          qty: i.qty,
-          unitPriceMillimes: priceForWeight(product.priceMillimes, i.weightKg),
-        };
-      });
+      const items = buildOrderItems(input.items, catalog);
       const subtotalMillimes = items.reduce(
         (sum, i) => sum + i.qty * i.unitPriceMillimes,
         0,
@@ -360,6 +370,65 @@ export const ordersRouter = createRouter({
     .query(async ({ input }) => {
       await assertAdmin(input.token);
       return listOrders();
+    }),
+
+  /** Commande prise au TÉLÉPHONE, saisie depuis l'admin.
+   *
+   * Mêmes prix que le site (recalculés depuis le catalogue), même carnet,
+   * même export Jetpack — mais marquée « telephone » : elle n'est pas
+   * l'œuvre d'une publicité, donc rien ne part chez Meta (ni Lead à la
+   * création, ni Purchase à la livraison, voir shouldReportMetaPurchase). */
+  createPhone: publicQuery
+    .input(
+      z.object({
+        token: z.string(),
+        customerName: z.string().min(2).max(255),
+        phone: z.string().min(6).max(50),
+        governorate: z.enum(TUNISIA_GOVERNORATES),
+        city: z.string().min(1).max(150),
+        address: z.string().min(3).max(1000),
+        note: z.string().max(1000).optional(),
+        items: z.array(orderItemInput).min(1),
+      }),
+    )
+    .mutation(async ({ input }) => {
+      await assertAdmin(input.token);
+      const catalog = await listAvailableProducts();
+      const items = buildOrderItems(input.items, catalog);
+      const subtotalMillimes = items.reduce((sum, i) => sum + i.qty * i.unitPriceMillimes, 0);
+      const order = await createOrder({
+        customerName: input.customerName,
+        phone: input.phone,
+        governorate: input.governorate,
+        city: input.city,
+        address: input.address,
+        note: input.note,
+        acquisitionSource: "telephone",
+        items,
+        subtotalMillimes,
+        deliveryFeeMillimes: DELIVERY_FEE_MILLIMES,
+        totalMillimes: subtotalMillimes + DELIVERY_FEE_MILLIMES,
+        paymentMethod: DEFAULT_PAYMENT_METHOD,
+        paymentStatus: "pending",
+      });
+      if (order) void notifyAdminNewOrderTelegram(order);
+      return order;
+    }),
+
+  /** Commandes signalées « retour » à la main — voir contracts/customerHistory.ts. */
+  returnedIds: publicQuery
+    .input(z.object({ token: z.string() }))
+    .query(async ({ input }) => {
+      await assertAdmin(input.token);
+      return readReturnedIds();
+    }),
+
+  setReturned: publicQuery
+    .input(z.object({ token: z.string(), id: z.number().int(), returned: z.boolean() }))
+    .mutation(async ({ input }) => {
+      await assertAdmin(input.token);
+      await setReturned(input.id, input.returned);
+      return { ok: true };
     }),
 
   setStatus: publicQuery
