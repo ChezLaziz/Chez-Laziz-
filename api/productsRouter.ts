@@ -28,7 +28,10 @@ const productInput = z.object({
 
 export const productsRouter = createRouter({
   /** Catalogue public (produits disponibles uniquement) */
-  list: publicQuery.query(() => listAvailableProducts()),
+  // Liste PUBLIQUE : le coût de revient n'en sort jamais, même vide.
+  list: publicQuery.query(async () =>
+    (await listAvailableProducts()).map((p) => ({ ...p, costPerKgMillimes: null })),
+  ),
 
   /** Liste complète pour l'admin */
   listAll: publicQuery
