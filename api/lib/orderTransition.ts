@@ -53,6 +53,7 @@ export async function maybeReportMetaPurchase(order: {
   metaFbp?: string | null;
   metaClientIp?: string | null;
   metaClientUserAgent?: string | null;
+  acquisitionSource?: string | null;
 }): Promise<void> {
   if (!shouldReportMetaPurchase(order)) return;
   if (!(await markMetaPurchaseReported(order.id))) return;
