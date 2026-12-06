@@ -13,6 +13,7 @@ import {
   type ProfitOrder,
   type ProfitSettings,
 } from "@contracts/profit";
+import { buildAdvice } from "@contracts/profitAdvice";
 
 function parseItems(json: string): OrderItem[] {
   try {
@@ -76,11 +77,8 @@ export async function getProfit(period: Period) {
   ]);
   const settings = parseProfitSettings(settingsRaw);
   const entries = parseAdSpend(spendRaw).sort((a, b) => (a.from < b.from ? 1 : -1));
-  return {
-    settings,
-    entries,
-    report: computeProfit(profitOrders, settings, entries, daysInPeriod(period)),
-  };
+  const report = computeProfit(profitOrders, settings, entries, daysInPeriod(period));
+  return { settings, entries, report, advice: buildAdvice(report, settings) };
 }
 
 export async function saveProfitSettings(s: ProfitSettings): Promise<void> {
