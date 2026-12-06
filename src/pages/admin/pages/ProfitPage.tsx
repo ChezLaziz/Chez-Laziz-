@@ -561,6 +561,8 @@ function SettingsCard({
     sticker: orDefault(settings.packaging.sticker, '0,35'),
     bag: orDefault(settings.packaging.bag, '0,045'),
     outerBag: orDefault(settings.packaging.outerBag, '0,1'),
+    label: orDefault(settings.packaging.label, '0,5'),
+    card: orDefault(settings.packaging.card, '0,2'),
     hypothese:
       settings.costRateHypothesis === null ? '' : String(Math.round(settings.costRateHypothesis * 1000) / 10).replace('.', ','),
   })
@@ -601,13 +603,15 @@ function SettingsCard({
         {field('sticker', 'Sticker / boîte', '0,35', 'DT')}
         {field('bag', 'Sachet intérieur / boîte', '0,045', 'DT')}
         {field('outerBag', 'Sac extérieur / boîte', '0,1', 'DT')}
+        {field('label', 'Bordereau imprimé / commande', '0,5', 'DT')}
+        {field('card', 'Carte merci / commande', '0,2', 'DT')}
         <span />
         <div className="col-span-2">{field('hypothese', 'Makroudh sans coût saisi : % du prix', '', '%')}</div>
       </div>
       <p className="mt-2 text-[11.5px] leading-snug text-ink/45">
         Le client paie les 8 DT de livraison au transporteur : ils entrent et sortent, la boutique ne paie que
         les retours. Les boîtes se comptent sur le poids commandé (2,5 kg = 2 boîtes de 1 kg + 1 de 500 g ;
-        un pack = une boîte de 500 g par saveur), chacune avec son sticker, son sachet intérieur et son sac extérieur.
+        un pack = une boîte de 500 g par saveur), chacune avec son sticker, son sachet intérieur et son sac extérieur ; plus, par commande, le bordereau imprimé et la carte merci.
       </p>
       <div className="mt-3 flex items-center gap-3">
         <button
@@ -628,6 +632,8 @@ function SettingsCard({
                 sticker: dtToMillimes(f.sticker),
                 bag: dtToMillimes(f.bag),
                 outerBag: dtToMillimes(f.outerBag),
+                label: dtToMillimes(f.label),
+                card: dtToMillimes(f.card),
               },
               costRateHypothesis: hyp !== null && Number.isFinite(hyp) ? hyp : null,
             })
