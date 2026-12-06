@@ -31,6 +31,8 @@ export function isMetaConversionsApiConfigured(): boolean {
 export type ReportableOrder = {
   status: "nouvelle" | "en_preparation" | "prete" | "terminee" | "annulee";
   metaPurchaseReportedAt: Date | null;
+  /** « telephone » : commande prise au téléphone, jamais signalée à Meta. */
+  acquisitionSource?: string | null;
 };
 
 /** Décide si CETTE commande doit être signalée à Meta maintenant — à
@@ -62,6 +64,9 @@ export type ReportableOrder = {
  * encaisser ». « terminée » est le seul état tenu à jour fidèlement. */
 export function shouldReportMetaPurchase(order: ReportableOrder): boolean {
   if (order.metaPurchaseReportedAt) return false;
+  // Une commande prise au téléphone n'a pas été amenée par une publicité :
+  // la déclarer en achat apprendrait à Meta une conversion qu'il n'a pas faite.
+  if (order.acquisitionSource === "telephone") return false;
   return order.status === "terminee";
 }
 
