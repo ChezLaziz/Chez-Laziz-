@@ -23,6 +23,14 @@ function paths(id: NavId) {
           <path d="M9.6 20.6v-6h4.8v6" strokeLinejoin="round" />
         </>
       )
+    case 'benefice':
+      // Une pièce et une courbe qui monte : ce qui reste, pas ce qu'on vend.
+      return (
+        <>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M14.6 9.2c-.5-.8-1.5-1.3-2.6-1.3-1.5 0-2.6.8-2.6 1.9 0 2.6 5.3 1.4 5.3 4.2 0 1.1-1.1 2-2.7 2-1.2 0-2.2-.5-2.7-1.4M12 6.3v1.6M12 16v1.7" strokeLinecap="round" />
+        </>
+      )
     case 'commandes':
       return (
         <>
