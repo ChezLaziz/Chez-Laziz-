@@ -534,6 +534,8 @@ export default function OrderPage() {
    * pour une cliente dont on a retenu l'adresse : un accord ne se présume
    * pas, il se donne. Voir contracts/offresAccord.ts. */
   const [offres, setOffres] = useState(false)
+  /** « Jib sa7bek » : le numéro de l'amie qui a recommandé la boutique. */
+  const [parrain, setParrain] = useState('')
   /** Le formulaire écrit du bas reste replié : la plupart des clients qui
    * arrivent jusque-là veulent joindre quelqu'un, pas remplir quatre champs
    * de plus. Il s'ouvre pour ceux qui le demandent. */
@@ -1086,6 +1088,7 @@ export default function OrderPage() {
         // Envoyé seulement si la case est cochée ; la langue est celle du
         // texte que la personne a sous les yeux.
         ...(offres ? { offresWhatsApp: true, lang } : {}),
+        ...(parrain.trim() ? { parrainPhone: parrain.trim() } : {}),
       },
       {
         onSuccess: (order) => {
@@ -2265,6 +2268,21 @@ export default function OrderPage() {
                         className="mt-px h-5 w-5 shrink-0 cursor-pointer accent-[rgb(var(--c-gold))]"
                       />
                       <span>{OFFRES_ACCORD_TEXTE[lang]}</span>
+                    </label>
+                    <label className="block text-[13px] leading-snug text-[#faf6f3]/70">
+                      <span className="mb-1.5 block">
+                        {isAr
+                          ? '🎁 حد من صحابك نصحك بينا؟ اكتب نومروه، وتاخذو الزوز 500 غ مقروض بالتمر هدية.'
+                          : '🎁 Un(e) ami(e) vous a conseillé Chez Laziz ? Son numéro, et vous recevez tous les deux 500 g offerts.'}
+                      </span>
+                      <input
+                        type="tel"
+                        inputMode="tel"
+                        value={parrain}
+                        onChange={(e) => setParrain(e.target.value)}
+                        placeholder={isAr ? 'نومرو صاحبك (اختياري)' : 'Numéro de votre ami(e) (facultatif)'}
+                        className={inputCls}
+                      />
                     </label>
                   </div>
 
