@@ -13,7 +13,6 @@ import {
   parseProfitSettings,
   withOwnerDefaults,
   IMPORT_ITEM_NAME,
-  SALARIES_START,
   daysBetween,
   type AdSpendEntry,
   type ProfitOrder,
@@ -220,7 +219,7 @@ async function fetchProfitOrders(period: Period, settings: ProfitSettings, catal
 }
 
 /** Relevé mois par mois depuis la première commande, avec EXACTEMENT le même
- * calcul que la page (computeProfit) : pub du mois, salaires des jours du
+ * calcul que la page (computeProfit) : pub des jours du
  * mois (jusqu'à aujourd'hui pour le mois en cours), retours, emballage. */
 async function monthlyStatement(
   settings: ProfitSettings,
@@ -237,10 +236,8 @@ async function monthlyStatement(
     byMonth.get(m)!.push(order);
   }
   const today = tunisDay(new Date());
-  // Les salaires commencent le jour de la PREMIÈRE commande, pas le 1er du
-  // mois : avant, la boutique n'existait pas encore.
-  const firstOrder = all.map((x) => x.day).sort()[0] ?? today;
-  const firstDay = firstOrder > SALARIES_START ? firstOrder : SALARIES_START;
+  // La pub se compte à partir de la PREMIÈRE commande, pas du 1er du mois.
+  const firstDay = all.map((x) => x.day).sort()[0] ?? today;
   return Array.from(byMonth.keys())
     .sort()
     .reverse()
@@ -249,7 +246,6 @@ async function monthlyStatement(
       const last = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10);
       const from = `${month}-01` < firstDay ? firstDay : `${month}-01`;
       const end = last < today ? last : today;
-      // Mois d'avant l'équipe (août) : ni salaires ni pub, seulement ses colis.
       const days = from > end ? [] : daysBetween(from, end);
       const r = computeProfit(byMonth.get(month)!, settings, entries, days, rate);
       return { month, days: days.length, counts: r.counts, realised: r.realised, expected: r.expected, adSpend: r.adSpend };
