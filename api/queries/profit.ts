@@ -12,6 +12,7 @@ import {
   parseAdSpend,
   parseProfitSettings,
   withOwnerDefaults,
+  orderMarginMillimes,
   IMPORT_ITEM_NAME,
   daysBetween,
   type AdSpendEntry,
@@ -380,6 +381,35 @@ async function deliveryHistory(): Promise<{ rate: number | null; adLabels: strin
     rate: delivered + returned >= 15 ? delivered / (delivered + returned) : null,
     adLabels: Array.from(labels.entries()).sort((a, b) => b[1] - a[1]).map(([l]) => l).slice(0, 40),
   };
+}
+
+/** Valeur de l'achat pour Meta : la marge avant pub de la commande. Si un
+ * coût manque ou que la base ne répond pas, 35 % des ventes (la marge
+ * moyenne constatée), jamais le chiffre d'affaires brut. */
+export async function metaPurchaseValueMillimes(o: {
+  subtotalMillimes: number;
+  deliveryFeeMillimes?: number;
+  items: string;
+}): Promise<number> {
+  const repli = Math.round(o.subtotalMillimes * 0.35);
+  try {
+    const [raw, catalog] = await Promise.all([
+      readSetting(PROFIT_SETTINGS_KEY),
+      getDb().select({ id: products.id, name: products.name, priceMillimes: products.priceMillimes }).from(products),
+    ]);
+    const settings = withOwnerDefaults(parseProfitSettings(raw));
+    const po = toProfitOrder(
+      { status: "terminee", subtotalMillimes: o.subtotalMillimes, deliveryFeeMillimes: o.deliveryFeeMillimes ?? 0, carrier: null, shipped: true, items: parseItems(o.items) },
+      catalog,
+      settings.productCosts,
+      excludedIds(settings, catalog),
+      undefined,
+      settings.costRateHypothesis,
+    );
+    return (po && orderMarginMillimes(po, settings)) ?? repli;
+  } catch {
+    return repli;
+  }
 }
 
 export async function saveProfitSettings(s: ProfitSettings): Promise<void> {
