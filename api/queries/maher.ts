@@ -129,8 +129,6 @@ async function buildContext(period: Period) {
   const returnsList: { commande: number; date: string; frais_retour_DT: number | null; matiere_perdue_DT: number | null; emballage_perdu_DT: number; total_DT: number | null }[] = [];
   const excluded = excludedIds(settings, catalog);
   const excludedNames = catalog.filter((p) => excluded.has(p.id)).map((p) => p.name);
-  const perDay =
-    (settings.dailyCharges.chef ?? 0) + (settings.dailyCharges.confirmation ?? 0) + (settings.dailyCharges.other ?? 0);
   const { packaging: pk } = settings;
   const boxCost = (b: { box1kg: number; box500g: number }) =>
     b.box1kg * (pk.box1kg ?? 0) +
@@ -250,8 +248,7 @@ async function buildContext(period: Period) {
         avant_pub_DT: d(before),
         pub_DT: d(ad.millimes),
         jours_sans_pub_saisie: ad.uncoveredDays,
-        salaires_DT: d(perDay * days.length),
-        resultat_DT: ad.millimes === null ? null : d(before - ad.millimes - perDay * days.length),
+        resultat_DT: ad.millimes === null ? null : d(before - ad.millimes),
       };
     });
 
@@ -270,7 +267,6 @@ async function buildContext(period: Period) {
       transporteur_frais_DT: { jetpack: d(settings.carrierFeeMillimes.jetpack), autre: d(settings.carrierFeeMillimes.autre) },
       retour_DT: d(settings.returnFeeMillimes),
       emballage_DT: Object.fromEntries(Object.entries(settings.packaging).map(([k, v]) => [k, d(v)])),
-      salaires_par_jour_DT: Object.fromEntries(Object.entries(settings.dailyCharges).map(([k, v]) => [k, d(v)])),
     },
     produits_hors_benefice: excludedNames,
     retours: {
