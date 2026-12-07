@@ -260,7 +260,34 @@ export async function getProfit(period: Period) {
   // Les pubs Meta sont rangées par IDENTIFIANT (c'est ce que porte le lien
   // des commandes) ; on affiche leur nom.
   const names = meta.names ?? {};
-  report.byAd = report.byAd.map((r) => ({ ...r, label: names[r.label] ?? r.label }));
+  // Deux pubs Meta peuvent porter le même nom : une ligne par nom.
+  const merged = new Map<string, (typeof report.byAd)[number]>();
+  const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+  for (const r of report.byAd) {
+    const label = names[r.label] ?? r.label;
+    const prev = merged.get(label);
+    if (!prev) {
+      merged.set(label, { ...r, label });
+      continue;
+    }
+    const spend = prev.spendMillimes === null ? r.spendMillimes : r.spendMillimes === null ? prev.spendMillimes : prev.spendMillimes + r.spendMillimes;
+    const contribution = add(prev.contributionMillimes, r.contributionMillimes);
+    const delivered = prev.delivered + r.delivered;
+    merged.set(label, {
+      ...prev,
+      spendMillimes: spend,
+      placed: prev.placed + r.placed,
+      delivered,
+      returned: prev.returned + r.returned,
+      cancelled: prev.cancelled + r.cancelled,
+      pending: prev.pending + r.pending,
+      revenueMillimes: prev.revenueMillimes + r.revenueMillimes,
+      contributionMillimes: contribution,
+      profitMillimes: contribution === null || spend === null ? null : contribution - spend,
+      costPerDeliveredMillimes: spend === null || delivered === 0 ? null : Math.round(spend / delivered),
+    });
+  }
+  report.byAd = Array.from(merged.values()).sort((a, b) => b.placed - a.placed);
   return {
     months,
     uncosted: Array.from(uncosted.entries())
@@ -295,6 +322,12 @@ export function combinedAdSpend(manual: AdSpendEntry[], meta: ReturnType<typeof 
     for (const [ad, cents] of Object.entries(meta.days[d])) {
       fromMeta.push({ id: `meta:${d}:${ad}`, from: d, to: d, amountCents: cents, currency, adLabel: ad, note: "Meta" });
     }
+  }
+  // Un jour synchronisé sans aucune ligne Meta = AUCUNE pub ce jour-là
+  // (0, connu), pas un jour « sans dépense saisie ».
+  const lastSynced = meta.syncedAt ? new Date(new Date(meta.syncedAt).getTime() + 3600_000).toISOString().slice(0, 10) : days[days.length - 1];
+  for (const d of daysBetween(firstMeta, lastSynced)) {
+    if (!meta.days[d]) fromMeta.push({ id: `meta:${d}:none`, from: d, to: d, amountCents: 0, currency, note: "Meta" });
   }
   // Les saisies à la main gardées : seulement celles d'avant Meta.
   return [...manual.filter((e) => e.to < firstMeta), ...fromMeta];
