@@ -15,6 +15,10 @@ import { getFullExport } from "./queries/backup";
 import { listOrders, type OrderItem } from "./queries/orders";
 import { toCsv, csvResponse } from "./lib/csv";
 import { formatDinars } from "@contracts/shop";
+import { buildMetaCatalogTsv } from "@contracts/metaCatalog";
+import { DEFAULT_EXCLUDED_NAMES } from "@contracts/profit";
+import { getDb } from "./queries/connection";
+import { products } from "@db/schema";
 import { cancelReasonAr } from "@contracts/cancelReasons";
 import { telegramWebhookSecret } from "./lib/telegram";
 import { setupTelegram } from "./lib/telegramSetup";
@@ -190,6 +194,14 @@ app.get("/api/admin/export", async (c) => {
       "Content-Disposition": `attachment; filename="chez-laziz-export-${date}.json"`,
     },
   });
+});
+
+// Flux catalogue Meta (Commerce Manager le relit chaque jour) : les
+// produits, leur prix du jour et leur photo. Public, comme le site.
+app.get("/api/meta-catalog.tsv", async (c) => {
+  const rows = await getDb().select().from(products);
+  const tsv = buildMetaCatalogTsv(rows, "https://chezlaziz.com", DEFAULT_EXCLUDED_NAMES);
+  return c.body(tsv, 200, { "Content-Type": "text/tab-separated-values; charset=utf-8", "Cache-Control": "public, max-age=3600" });
 });
 
 // Export des commandes en CSV — ouvrable directement dans Excel, contrairement
