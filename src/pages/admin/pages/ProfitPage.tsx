@@ -229,7 +229,7 @@ function ProfitBoard({
 
       <Headline report={report} balance={tq.data?.balanceMillimes ?? null} />
 
-      <MonthlyCard months={q.data.months} />
+      <MonthlyCard months={q.data.months} uncosted={q.data.uncosted} />
 
       <div className="grid gap-5 lg:grid-cols-5">
         <div className="space-y-5 lg:col-span-3">
@@ -290,6 +290,7 @@ function ProfitBoard({
           <CostsCard
             key={`costs-${JSON.stringify(settings.productCosts)}-${JSON.stringify(settings.excludedProductIds)}`}
             catalog={catalog}
+            uncosted={q.data.uncosted.map((u) => u.name).filter((n) => !catalog.some((p) => p.name.trim().toLowerCase() === n.trim().toLowerCase()))}
             settings={settings}
             saving={saveSettings.isPending}
             saved={saveSettings.isSuccess}
@@ -506,7 +507,7 @@ const MONTHS_FR = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'a
 /** Depuis la première commande, un mois par ligne, même calcul que le
  * compte de résultat. Le mois en cours compte ses salaires jusqu'à
  * aujourd'hui. */
-function MonthlyCard({ months }: { months: MonthRow[] }) {
+function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { name: string; lines: number }[] }) {
   if (months.length === 0) return null
   const neg = (v: number | null) => (v === null ? <span className="text-slate-300">?</span> : v === 0 ? <span className="text-slate-300">0</span> : <span className={COST}>−{moneyAvgDT(v)}</span>)
   const res = (v: number | null) => (v === null ? <span className="text-slate-300">?</span> : <span className={tone(v)}>{v > 0 ? '+' : ''}{signed(v)}</span>)
@@ -528,6 +529,11 @@ function MonthlyCard({ months }: { months: MonthRow[] }) {
       <p className="mt-0.5 text-[12px] text-slate-400">
         Livré seulement. « ? » = il manque une donnée (pub du mois ou coût d'un makroudh). Le mois en cours compte ses salaires jusqu'à aujourd'hui.
       </p>
+      {uncosted.length > 0 && (
+        <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-[12.5px] leading-snug text-amber-900">
+          Ces produits n'ont pas de coût au kilo, d'où les « ? » : {uncosted.map((u) => `${u.name} (${u.lines})`).join(', ')}. Saisissez-les en bas, dans « Coût matière au kilo ».
+        </p>
+      )}
       <div className="mt-3 overflow-x-auto">
         <table className="w-full min-w-[980px] text-[13px] tabular-nums">
           <thead>
@@ -1134,20 +1140,34 @@ type CatalogItem = { id: number; name: string; priceMillimes: number; excluded: 
 
 function CostsCard({
   catalog,
+  uncosted,
   settings,
   saving,
   saved,
   onSave,
 }: {
   catalog: CatalogItem[]
+  uncosted: string[]
   settings: ProfitSettings
   saving: boolean
   saved: boolean
   onSave: (s: SettingsPatch) => void
 }) {
-  const [costs, setCosts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(catalog.map((p) => [String(p.id), millimesToDt(settings.productCosts[String(p.id)] ?? null)])),
+  // Produits sortis du catalogue mais présents dans d'anciennes commandes :
+  // leur coût se saisit par leur nom.
+  const oldKey = (n: string) => `name:${n.normalize('NFC').trim().toLowerCase()}`
+  const oldNames = Array.from(
+    new Set([
+      ...uncosted,
+      ...Object.keys(settings.productCosts)
+        .filter((k) => k.startsWith('name:'))
+        .map((k) => k.slice(5)),
+    ]),
   )
+  const [costs, setCosts] = useState<Record<string, string>>(() => ({
+    ...Object.fromEntries(catalog.map((p) => [String(p.id), millimesToDt(settings.productCosts[String(p.id)] ?? null)])),
+    ...Object.fromEntries(oldNames.map((n) => [oldKey(n), millimesToDt(settings.productCosts[oldKey(n)] ?? null)])),
+  }))
   const [excluded, setExcluded] = useState<Set<number>>(() => new Set(catalog.filter((p) => p.excluded).map((p) => p.id)))
   const missing = catalog.filter((p) => !excluded.has(p.id) && (costs[String(p.id)] ?? '').trim() === '')
 
@@ -1195,6 +1215,23 @@ function CostsCard({
               </tr>
             )
           })}
+          {oldNames.map((n) => (
+            <tr key={oldKey(n)} className="border-t border-[#f0ece6]">
+              <td className="py-1.5 pr-2">
+                {n} <span className="text-[11px] text-ink/40">(ancien produit)</span>
+              </td>
+              <td className="py-1.5 text-right text-ink/30">—</td>
+              <td className="py-1.5 pl-3">
+                <input
+                  inputMode="decimal"
+                  className="w-[80px] rounded-md border border-[#e2dcd4] bg-white px-2 py-1 text-[13px] text-ink tabular-nums outline-none focus:border-ink/40"
+                  value={costs[oldKey(n)] ?? ''}
+                  onChange={(e) => setCosts({ ...costs, [oldKey(n)]: e.target.value })}
+                />
+              </td>
+              <td />
+            </tr>
+          ))}
         </tbody>
       </table>
       <div className="mt-3 flex flex-wrap items-center gap-3">
