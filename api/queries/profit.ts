@@ -393,10 +393,10 @@ export async function metaPurchaseValueMillimes(o: {
 }): Promise<number> {
   const repli = Math.round(o.subtotalMillimes * 0.35);
   try {
-    const [raw, catalog] = await Promise.all([
-      readSetting(PROFIT_SETTINGS_KEY),
-      getDb().select({ id: products.id, name: products.name, priceMillimes: products.priceMillimes }).from(products),
-    ]);
+    // L'un après l'autre : getDb() peut lever tout de suite (base absente),
+    // et la lecture déjà lancée resterait alors un rejet sans personne.
+    const raw = await readSetting(PROFIT_SETTINGS_KEY);
+    const catalog = await getDb().select({ id: products.id, name: products.name, priceMillimes: products.priceMillimes }).from(products);
     const settings = withOwnerDefaults(parseProfitSettings(raw));
     const po = toProfitOrder(
       { status: "terminee", subtotalMillimes: o.subtotalMillimes, deliveryFeeMillimes: o.deliveryFeeMillimes ?? 0, carrier: null, shipped: true, items: parseItems(o.items) },
