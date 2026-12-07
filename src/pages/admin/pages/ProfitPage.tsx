@@ -283,7 +283,7 @@ function ProfitBoard({
             onDelete={(id) => delSpend.mutate({ token, unlock, id })}
           />
         </Fold>
-        <Fold title="Charges et hypothèses" summary="salaires, livraison, emballage, taux AED">
+        <Fold title="Charges et hypothèses" summary="livraison, emballage, taux AED">
           <SettingsCard key={JSON.stringify(settings)} settings={settings} saving={saveSettings.isPending} saved={saveSettings.isSuccess} onSave={save} />
         </Fold>
         <Fold title="Coût matière au kilo" summary={`${Object.keys(settings.productCosts).length} produit${s(Object.keys(settings.productCosts).length)} avec un coût`}>
@@ -325,7 +325,7 @@ function Fold({ title, summary, children }: { title: string; summary: string; ch
 
 const GAIN = 'font-bold text-[#15803d]'
 const LOSS = 'font-bold text-[#b91c1c]'
-/** Une dépense normale (pub, matière, salaires…) : orange. Le rouge est
+/** Une dépense normale (pub, matière…) : orange. Le rouge est
  * réservé à la PERTE, le vert au gain. */
 const COST = 'font-bold text-[#ea580c]'
 const tone = (m: number) => (m < 0 ? LOSS : m > 0 ? GAIN : 'font-semibold text-slate-400')
@@ -372,7 +372,6 @@ function AdviceCard({ advice }: { advice: Advice[] }) {
 
 function Headline({ report, balance }: { report: ProfitReport; balance: number | null }) {
   const r = report.realised
-  const owner = r.ownerMillimes
   const net = r.profitMillimes
   const adPerOrder = r.adSpendMillimes === null || r.orders === 0 ? null : r.adSpendMillimes / r.orders
   const tile = 'rounded-2xl border px-5 py-4'
@@ -380,21 +379,19 @@ function Headline({ report, balance }: { report: ProfitReport; balance: number |
   const label = 'text-[12.5px] text-slate-500'
   return (
     <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-      <div className={`${tile} col-span-2 xl:col-span-1 ${owner === null ? plain : owner < 0 ? 'border-[#fecaca] bg-[#fef2f2]' : 'border-[#bbf7d0] bg-[#f0fdf4]'}`}>
-        <p className={label}>Reste pour toi, après salaires</p>
+      <div className={`${tile} col-span-2 xl:col-span-1 ${net === null ? plain : net < 0 ? 'border-[#fecaca] bg-[#fef2f2]' : 'border-[#bbf7d0] bg-[#f0fdf4]'}`}>
+        <p className={label}>Bénéfice net</p>
         <p className="mt-1.5 text-[30px] leading-none">
-          <Money m={owner} />
+          <Money m={net} />
         </p>
         <p className="mt-2 text-[12px] text-slate-500">{r.orders} commande{s(r.orders)} livrée{s(r.orders)}</p>
       </div>
       <div className={`${tile} ${plain}`}>
-        <p className={label}>Bénéfice avant salaires</p>
+        <p className={label}>Avant la pub</p>
         <p className="mt-1.5 text-[24px] leading-none">
-          <Money m={net} />
+          <Money m={r.beforeAdMillimes} />
         </p>
-        <p className="mt-2 text-[12px] text-slate-500">
-          salaires {r.fixedChargesMillimes === null ? 'à saisir' : `${moneyDT(r.fixedChargesMillimes)} DT`}
-        </p>
+        <p className="mt-2 text-[12px] text-slate-500">ventes − matière, emballage, retours</p>
       </div>
       <div className={`${tile} ${plain}`}>
         <p className={label}>Pub par commande livrée</p>
@@ -435,8 +432,6 @@ function Statement({ report }: { report: ProfitReport }) {
       note: a.productCostEstimated || b.productCostEstimated ? 'en partie estimée' : undefined,
     },
     { label: 'Bénéfice', get: (x) => x.profitMillimes, total: true },
-    { label: 'Salaires', get: (x) => x.fixedChargesMillimes, minus: true },
-    { label: 'Reste pour toi', get: (x) => x.ownerMillimes, total: true },
   ]
 
   const cell = (v: number | null, minus?: boolean, total?: boolean) => {
@@ -505,8 +500,7 @@ type MonthRow = {
 const MONTHS_FR = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.']
 
 /** Depuis la première commande, un mois par ligne, même calcul que le
- * compte de résultat. Le mois en cours compte ses salaires jusqu'à
- * aujourd'hui. */
+ * compte de résultat. */
 function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { name: string; lines: number }[] }) {
   if (months.length === 0) return null
   const neg = (v: number | null) => (v === null ? <span className="text-slate-300">?</span> : v === 0 ? <span className="text-slate-300">0</span> : <span className={COST}>−{moneyAvgDT(v)}</span>)
@@ -516,7 +510,7 @@ function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { nam
       const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b)
       return {
         revenue: acc.revenue + m.realised.revenueMillimes,
-        owner: add(acc.owner, m.realised.ownerMillimes),
+        owner: add(acc.owner, m.realised.profitMillimes),
         ad: add(acc.ad, m.realised.adSpendMillimes),
         beforeAd: add(acc.beforeAd, m.realised.beforeAdMillimes),
       }
@@ -527,7 +521,7 @@ function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { nam
     <section className="rounded-2xl border border-slate-200 bg-white p-5">
       <h2 className="text-[15px] font-semibold text-slate-800">Relevé par mois, depuis le début</h2>
       <p className="mt-0.5 text-[12px] text-slate-400">
-        Livré seulement. « ? » = il manque une donnée (pub du mois ou coût d'un makroudh). Le mois en cours compte ses salaires jusqu'à aujourd'hui.
+        Livré seulement. « ? » = il manque une donnée (pub du mois ou coût d'un makroudh).
       </p>
       {uncosted.length > 0 && (
         <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-[12.5px] leading-snug text-amber-900">
@@ -535,7 +529,7 @@ function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { nam
         </p>
       )}
       <div className="mt-3 overflow-x-auto">
-        <table className="w-full min-w-[980px] text-[13px] tabular-nums">
+        <table className="w-full min-w-[860px] text-[13px] tabular-nums">
           <thead>
             <tr className="text-right text-[11px] uppercase tracking-[0.06em] text-slate-400">
               <th className="pb-2 text-left font-medium">Mois</th>
@@ -549,9 +543,7 @@ function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { nam
               <th className="pb-2 font-medium">Retours 8 DT</th>
               <th className="pb-2 font-medium">Avant pub</th>
               <th className="pb-2 font-medium">Pub</th>
-              <th className="pb-2 font-medium">Bénéfice</th>
-              <th className="pb-2 font-medium">Salaires</th>
-              <th className="pb-2 font-medium">Reste pour toi</th>
+              <th className="pb-2 font-medium">Bénéfice net</th>
             </tr>
           </thead>
           <tbody>
@@ -571,9 +563,7 @@ function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { nam
                   <td className="py-2">{neg(r.returnCostMillimes)}</td>
                   <td className="py-2">{res(r.beforeAdMillimes)}</td>
                   <td className="py-2">{m.adSpend.nothingEntered ? <span className="text-slate-300" title="Aucune dépense pub pour ce mois">?</span> : neg(r.adSpendMillimes)}</td>
-                  <td className="py-2">{res(r.profitMillimes)}</td>
-                  <td className="py-2">{neg(r.fixedChargesMillimes)}</td>
-                  <td className="py-2 text-[14px]">{res(r.ownerMillimes)}</td>
+                  <td className="py-2 text-[14px]">{res(r.profitMillimes)}</td>
                 </tr>
               )
             })}
@@ -586,7 +576,6 @@ function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { nam
               <td colSpan={3} />
               <td className="py-2">{res(total.beforeAd)}</td>
               <td className="py-2">{neg(total.ad)}</td>
-              <td colSpan={2} />
               <td className="py-2 pr-2 text-[14px]">{res(total.owner)}</td>
             </tr>
           </tfoot>
@@ -1036,9 +1025,6 @@ function SettingsCard({
     bag: orDefault(settings.packaging.bag, '0,045'),
     outerBag: orDefault(settings.packaging.outerBag, '0,1'),
     label: orDefault(settings.packaging.label, '0,5'),
-    chef: orDefault(settings.dailyCharges.chef, '70'),
-    confirmation: orDefault(settings.dailyCharges.confirmation, '30'),
-    otherCharge: orDefault(settings.dailyCharges.other, '0'),
     card: orDefault(settings.packaging.card, '0,2'),
     hypothese:
       settings.costRateHypothesis === null ? '' : String(Math.round(settings.costRateHypothesis * 1000) / 10).replace('.', ','),
@@ -1069,10 +1055,6 @@ function SettingsCard({
   return (
     <Card hint="Laisser vide = inconnu (jamais compté à 0). Taper 0 si c'est gratuit.">
       <div className="grid grid-cols-2 gap-2">
-        {field('chef', 'Chef / jour', '70', 'DT')}
-        {field('confirmation', 'Confirmation / jour', '30', 'DT')}
-        {field('otherCharge', 'Autres charges / jour', '0', 'DT')}
-        <span />
         {field('rate', '1 AED débité (TVA + frais banque)', '0,985', 'DT')}
         {field('retour', 'Colis retourné', '8', 'DT')}
         {field('tpe', 'Team Parcel / colis', '8', 'DT')}
@@ -1115,11 +1097,6 @@ function SettingsCard({
                 outerBag: dtToMillimes(f.outerBag),
                 label: dtToMillimes(f.label),
                 card: dtToMillimes(f.card),
-              },
-              dailyCharges: {
-                chef: dtToMillimes(f.chef),
-                confirmation: dtToMillimes(f.confirmation),
-                other: dtToMillimes(f.otherCharge),
               },
               costRateHypothesis: hyp !== null && Number.isFinite(hyp) ? hyp : null,
             })
