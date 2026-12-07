@@ -226,6 +226,8 @@ export type ProfitOrder = {
   boxes: { box1kg: number; box500g: number };
   /** La publicité qui a amené la commande (utm_content), si connue. */
   adLabel?: string | null;
+  /** Une partie du coût matière vient du réglage « % du prix ». */
+  costEstimated?: boolean;
 };
 
 export type ProfitMissing =
@@ -391,6 +393,7 @@ export function computeScenario(
   let estimated = false;
   for (const o of [...delivered, ...returned]) {
     if (o.productCostMillimes !== null) {
+      if (o.costEstimated) estimated = true;
       if (productCost !== null) productCost += o.productCostMillimes;
     } else if (s.costRateHypothesis !== null) {
       estimated = true;
