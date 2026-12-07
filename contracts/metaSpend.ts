@@ -7,6 +7,10 @@
 
 export const META_SPEND_KEY = "profit.metaSpend";
 
+/** Premier jour que la synchronisation Meta couvre (lancement des pubs) :
+ * un jour couvert sans ligne Meta vaut 0, pas « inconnu ». */
+export const META_SYNC_START = "2026-08-01";
+
 export type MetaSpendStore = {
   syncedAt: string | null;
   currency: string | null;
