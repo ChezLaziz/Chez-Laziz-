@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { TRPCError } from "@trpc/server";
 import { ORDER_ERROR } from "@contracts/orderErrors";
 
@@ -21,6 +21,19 @@ const noterAccordOffres = vi.fn<(phone: string, orderId: number, lang: "fr" | "a
 );
 
 vi.mock("./queries/products", () => ({ listAvailableProducts }));
+// Ces tests portent sur le calcul des prix, pas sur le minimum ni le cadeau
+// (testés dans contracts/shop.test.ts et plus bas) : neutralisés ici.
+const regles = vi.hoisted(() => ({ min: 0, cadeau: false }));
+vi.mock("@contracts/shop", async (orig) => {
+  const vrai = await orig<typeof import("@contracts/shop")>();
+  return {
+    ...vrai,
+    get MIN_ORDER_SUBTOTAL_MILLIMES() {
+      return regles.min;
+    },
+    giftLine: (s: number, c: { id: number; name: string }[]) => (regles.cadeau ? vrai.giftLine(s, c) : null),
+  };
+});
 vi.mock("./queries/orders", () => ({
   createOrder,
   updateOrderStatus,
@@ -706,5 +719,35 @@ describe("orders.create — les étiquettes du lien d'arrivée", () => {
     // Un seul demi-caractère suffit à faire refuser l'écriture.
     await caller.create({ ...baseInput, acquisitionContent: "promo\ud83d" });
     expect(ecrit().acquisitionContent).toBe("promo");
+  });
+});
+
+describe("orders.create — minimum de commande et cadeau", () => {
+  afterEach(() => {
+    regles.min = 0;
+    regles.cadeau = false;
+  });
+
+  it("refuse une commande du site sous 25 DT de makroudh, sans rien enregistrer", async () => {
+    regles.min = 25000;
+    await expect(caller.create({ ...baseInput, items: [{ productId: 1, weightKg: 1, qty: 2 }] })).rejects.toThrow(
+      "CL_minimum_commande",
+    );
+    expect(createOrder).not.toHaveBeenCalled();
+  });
+
+  it("accepte une commande pile au minimum", async () => {
+    regles.min = 16000;
+    await caller.create({ ...baseInput, items: [{ productId: 1, weightKg: 1, qty: 2 }] });
+    expect(createOrder).toHaveBeenCalled();
+  });
+
+  it("ajoute 1 kg aux dattes à 0 DT dès 80 DT, sans changer le sous-total", async () => {
+    regles.cadeau = true;
+    listAvailableProducts.mockResolvedValue([...CATALOG, { id: 77, name: "Makroudh Laziz aux Dattes", priceMillimes: 9000, available: true }]);
+    await caller.create({ ...baseInput, items: [{ productId: 2, weightKg: 2, qty: 1 }] });
+    const envoye = createOrder.mock.calls[0][0] as { items: { productId?: number; unitPriceMillimes: number; weightKg: number }[]; subtotalMillimes: number };
+    expect(envoye.subtotalMillimes).toBe(80000);
+    expect(envoye.items).toContainEqual(expect.objectContaining({ productId: 77, weightKg: 1, unitPriceMillimes: 0 }));
   });
 });
