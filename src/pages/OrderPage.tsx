@@ -34,6 +34,9 @@ import LanguageSwitch from '@/components/LanguageSwitch'
 import { productName } from '@contracts/productText'
 import {
   DELIVERY_FEE_MILLIMES,
+  GIFT_THRESHOLD_MILLIMES,
+  MIN_ORDER_SUBTOTAL_MILLIMES,
+  orderGiftEarned,
   DELIVERY_REGION,
   formatDinars,
   DELIVERY_TIME_LABEL,
@@ -833,7 +836,8 @@ export default function OrderPage() {
    * repartait en silence — un bouton mort de plus, à l'endroit exact où on
    * venait d'en supprimer un. L'envoi en cours se garde à l'entrée de
    * submit(), pas ici. */
-  const canSubmit = items.length > 0 && addressValid
+  const belowMinimum = subtotal < MIN_ORDER_SUBTOTAL_MILLIMES
+  const canSubmit = items.length > 0 && !belowMinimum && addressValid
 
   /** Le premier champ qui manque, avec de quoi le montrer.
    *
@@ -841,6 +845,13 @@ export default function OrderPage() {
    * commander et n'apprend jamais pourquoi — il s'en va. Le bouton reste
    * donc actif ; au clic, on l'emmène au champ qui bloque et on le nomme. */
   const firstMissing = (): { id: string; message: string } | null => {
+    if (belowMinimum)
+      return {
+        id: 'recap',
+        message: isAr
+          ? `أقل طلبية ${formatDinars(MIN_ORDER_SUBTOTAL_MILLIMES)} د.ت مقروض: زيدوا ${formatDinars(MIN_ORDER_SUBTOTAL_MILLIMES - subtotal)} د.ت.`
+          : `Minimum ${formatDinars(MIN_ORDER_SUBTOTAL_MILLIMES)} DT de makroudh : ajoutez ${formatDinars(MIN_ORDER_SUBTOTAL_MILLIMES - subtotal)} DT.`,
+      }
     if (name.trim().length < 2)
       return {
         id: 'f-name',
@@ -1974,7 +1985,28 @@ export default function OrderPage() {
                       <span>{isAr ? 'التوصيل إلى المنزل' : 'Livraison porte-à-porte'}</span>
                       <span className="shrink-0 whitespace-nowrap">{formatPriceDT(DELIVERY_FEE_MILLIMES, lang)}</span>
                     </div>
+                    {orderGiftEarned(subtotal) && (
+                      <div className="flex items-baseline justify-between gap-3 font-normal text-accent">
+                        <span>{isAr ? '🎁 1 كغ مقروض بالتمر هدية' : '🎁 1 kg de makroudh aux dattes offert'}</span>
+                        <span className="shrink-0 whitespace-nowrap">{isAr ? 'مجانًا' : 'Offert'}</span>
+                      </div>
+                    )}
                   </div>
+                  {belowMinimum ? (
+                    <p className="mt-3 rounded-xl bg-[#fef2f2] px-3 py-2 text-[13px] text-[#b91c1c]">
+                      {isAr
+                        ? `أقل طلبية ${formatDinars(MIN_ORDER_SUBTOTAL_MILLIMES)} د.ت مقروض (بدون التوصيل). زيدوا ${formatDinars(MIN_ORDER_SUBTOTAL_MILLIMES - subtotal)} د.ت.`
+                        : `Commande minimum ${formatDinars(MIN_ORDER_SUBTOTAL_MILLIMES)} DT de makroudh (hors livraison). Ajoutez ${formatDinars(MIN_ORDER_SUBTOTAL_MILLIMES - subtotal)} DT.`}
+                    </p>
+                  ) : (
+                    !orderGiftEarned(subtotal) && (
+                      <p className="mt-3 rounded-xl bg-sand/40 px-3 py-2 text-[13px] text-ink/75">
+                        {isAr
+                          ? `🎁 زيدوا ${formatDinars(GIFT_THRESHOLD_MILLIMES - subtotal)} د.ت وخوذوا 1 كغ مقروض بالتمر هدية.`
+                          : `🎁 Plus que ${formatDinars(GIFT_THRESHOLD_MILLIMES - subtotal)} DT pour recevoir 1 kg de makroudh aux dattes offert.`}
+                      </p>
+                    )
+                  )}
                   <div className="mt-3 flex items-baseline justify-between border-t border-sand/70 pt-3">
                     <span className="text-sm uppercase tracking-[0.2em] text-ink/60">{isAr ? 'المجموع' : 'Total'}</span>
                     <span className="chiffres font-bold text-2xl text-accent">{formatPriceDT(total, lang)}</span>
