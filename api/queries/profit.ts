@@ -12,6 +12,7 @@ import {
   parseAdSpend,
   parseProfitSettings,
   withOwnerDefaults,
+  IMPORT_ITEM_NAME,
   daysBetween,
   type AdSpendEntry,
   type ProfitOrder,
@@ -53,6 +54,12 @@ export function toProfitOrder(
   fallbackRate: number | null = null,
 ): ProfitOrder | null {
   const norm = (s: string) => s.normalize("NFC").trim().toLowerCase();
+  // Ratio moyen coût/prix du catalogue : sert aux lignes importées d'un
+  // transporteur sans détail lisible (« makroudh »).
+  const ratios = catalog
+    .filter((p) => costs[String(p.id)] !== undefined && p.priceMillimes > 0 && !excluded.has(p.id))
+    .map((p) => costs[String(p.id)] / p.priceMillimes);
+  const avgRatio = ratios.length ? ratios.reduce((a, b) => a + b, 0) / ratios.length : null;
   const byName = new Map(catalog.map((p) => [norm(p.name), p]));
   const byId = new Map(catalog.map((p) => [p.id, p]));
   let revenue = o.subtotalMillimes;
@@ -72,6 +79,11 @@ export function toProfitOrder(
     }
     // Produit qui n'existe plus dans le catalogue : coût saisi par son nom.
     if (perKg === undefined) perKg = costs[`name:${norm(name)}`];
+    if (perKg === undefined && name === IMPORT_ITEM_NAME && avgRatio !== null) {
+      estimated = true;
+      if (cost !== null) cost += Math.round(lineRevenue * avgRatio);
+      return;
+    }
     if (perKg === undefined) {
       if (fallbackRate !== null) {
         estimated = true;
