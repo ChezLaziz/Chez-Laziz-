@@ -80,6 +80,10 @@ export const EMPTY_PROFIT_SETTINGS: ProfitSettings = {
  * catalogue : coût matière estimé au ratio moyen coût/prix du catalogue. */
 export const IMPORT_ITEM_NAME = "Makroudh (import transporteur)";
 
+/** Premier jour de salaires payés (chef + confirmation) : les colis d'août,
+ * envoyés avant l'ouverture, n'avaient pas d'équipe payée à la journée. */
+export const SALARIES_START = "2026-09-04";
+
 export const OWNER_DEFAULTS = {
   aedToTndMillimes: 985,
   carrierFeeMillimes: { tpe: 8000, jetpack: 8000, autre: 8000 },
