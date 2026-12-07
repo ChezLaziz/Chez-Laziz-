@@ -33,6 +33,8 @@ import { metaSignalsForOrder, metaUserSignals } from "@contracts/metaSignals";
 import {
   ALLOWED_WEIGHTS_KG,
   DELIVERY_FEE_MILLIMES,
+  MIN_ORDER_SUBTOTAL_MILLIMES,
+  giftLine,
   DEFAULT_PAYMENT_METHOD,
   PAYMENT_METHODS,
   TUNISIA_GOVERNORATES,
@@ -246,6 +248,15 @@ export const ordersRouter = createRouter({
         (sum, i) => sum + i.qty * i.unitPriceMillimes,
         0,
       );
+      // Recalculé ICI : le navigateur bloque déjà, mais un onglet resté
+      // ouvert sur l'ancienne version ne le ferait pas.
+      if (subtotalMillimes < MIN_ORDER_SUBTOTAL_MILLIMES) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: ORDER_ERROR.minimumCommande });
+      }
+      // Le cadeau : une ligne à 0 DT, pour que la cuisine le prépare et que
+      // le bénéfice compte sa matière. Rien si le produit est indisponible.
+      const gift = giftLine(subtotalMillimes, catalog);
+      if (gift) items.push(gift);
       const deliveryFeeMillimes = DELIVERY_FEE_MILLIMES;
       const totalMillimes = subtotalMillimes + deliveryFeeMillimes;
 
