@@ -173,7 +173,7 @@ export default function OrdersPage({
 
   const [search, setSearch] = useState('')
   const [phoneOpen, setPhoneOpen] = useState(false)
-  const [payFilter, setPayFilter] = useState<'all' | 'to_collect' | 'to_ship'>('all')
+  const [payFilter, setPayFilter] = useState<'all' | 'to_collect' | 'to_ship' | 'delivered' | 'returned'>('all')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
 
@@ -197,7 +197,12 @@ export default function OrdersPage({
   // Toute commande non encaissée et non annulée. L'argent d'une boutique qui
   // encaisse à la livraison se compte ici : oublier une commande dans cette
   // file, c'est un colis remis dont personne n'a vu revenir le paiement.
-  const isToCollect = (o: Order) => o.paymentStatus !== 'paid' && o.status !== 'annulee'
+  // Un colis revenu ne rapporte rien : il ne reste rien à encaisser dessus.
+  const isReturned = (o: Order) => returnedIds.includes(o.id) || o.carrierStatus === 'Retour'
+  const isToCollect = (o: Order) => o.paymentStatus !== 'paid' && o.status !== 'annulee' && !isReturned(o)
+  // Ce que dit le transporteur (rapprochement Jetpack / TPE), indépendant du
+  // statut cuisine : « terminée » veut dire fini en cuisine, pas livré.
+  const isDelivered = (o: Order) => (o.carrierStatus ?? '').startsWith('Livré') && !isReturned(o)
   // Prête à partir mais pas encore remise : la file d'attente du transporteur.
   const isToShip = (o: Order) => o.status !== 'annulee' && o.status !== 'terminee' && !o.trackingNumber
 
@@ -215,8 +220,12 @@ export default function OrdersPage({
   const filtered = scoped.filter((o) => {
     if (payFilter === 'to_collect') return isToCollect(o)
     if (payFilter === 'to_ship') return isToShip(o)
+    if (payFilter === 'delivered') return isDelivered(o)
+    if (payFilter === 'returned') return isReturned(o)
     return true
   })
+  const deliveredCount = scoped.filter(isDelivered).length
+  const returnedCount = scoped.filter(isReturned).length
 
   const toCollect = scoped.filter(isToCollect)
   const toShip = scoped.filter(isToShip).length
@@ -269,6 +278,8 @@ export default function OrdersPage({
               ['all', `Toutes (${scoped.length})`],
               ['to_ship', `À remettre${toShip ? ` (${toShip})` : ''}`],
               ['to_collect', `À encaisser${toCollect.length ? ` (${toCollect.length})` : ''}`],
+              ['delivered', `Livrées${deliveredCount ? ` (${deliveredCount})` : ''}`],
+              ['returned', `Retours${returnedCount ? ` (${returnedCount})` : ''}`],
             ] as const
           ).map(([value, label]) => (
             <button

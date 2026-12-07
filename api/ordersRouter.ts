@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { readReturnedIds, setReturned } from "./queries/profit";
+import { reconcileCarriers } from "./queries/carrierReconcile";
 import { delegationsForGovernorate, governorateKey } from "@contracts/delegations";
 import { allDelegations, findDelegation } from "./queries/delegations";
 import { noterAccordOffres } from "./queries/offres";
@@ -413,6 +414,45 @@ export const ordersRouter = createRouter({
       });
       if (order) void notifyAdminNewOrderTelegram(order);
       return order;
+    }),
+
+  /** Rapprochement avec Jetpack / Team Parcel Express — voir
+   * api/queries/carrierReconcile.ts. Admin seulement, rejouable. */
+  reconcileCarriers: publicQuery
+    .input(
+      z.object({
+        token: z.string(),
+        link: z
+          .array(
+            z.object({
+              id: z.number().int(),
+              carrier: z.enum(["jetpack", "tpe"]),
+              tracking: z.string().min(3).max(80),
+              outcome: z.enum(["transit", "delivered", "paid", "returned"]),
+            }),
+          )
+          .max(2000),
+        create: z
+          .array(
+            z.object({
+              carrier: z.enum(["jetpack", "tpe"]),
+              tracking: z.string().min(3).max(80),
+              name: z.string().max(255),
+              phone: z.string().max(50),
+              governorate: z.string().max(100),
+              city: z.string().max(150),
+              date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+              totalMillimes: z.number().int().min(0).max(10_000_000),
+              designation: z.string().max(1000),
+              outcome: z.enum(["delivered", "paid", "returned"]),
+            }),
+          )
+          .max(2000),
+      }),
+    )
+    .mutation(async ({ input }) => {
+      await assertAdmin(input.token);
+      return reconcileCarriers(input);
     }),
 
   /** Commandes signalées « retour » à la main — voir contracts/customerHistory.ts. */

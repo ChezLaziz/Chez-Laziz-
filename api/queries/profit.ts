@@ -12,6 +12,7 @@ import {
   parseAdSpend,
   parseProfitSettings,
   withOwnerDefaults,
+  IMPORT_ITEM_NAME,
   daysBetween,
   type AdSpendEntry,
   type ProfitOrder,
@@ -48,8 +49,17 @@ export function toProfitOrder(
   /** Rempli avec le nom des produits sans coût au kilo : la page les liste
    * pour que le trou se comble en une saisie. */
   uncosted?: Map<string, number>,
+  /** Produit sans coût au kilo : coût = cette part du prix de la LIGNE
+   * (réglage « % du prix »). null = coût inconnu, la commande attend. */
+  fallbackRate: number | null = null,
 ): ProfitOrder | null {
   const norm = (s: string) => s.normalize("NFC").trim().toLowerCase();
+  // Ratio moyen coût/prix du catalogue : sert aux lignes importées d'un
+  // transporteur sans détail lisible (« makroudh »).
+  const ratios = catalog
+    .filter((p) => costs[String(p.id)] !== undefined && p.priceMillimes > 0 && !excluded.has(p.id))
+    .map((p) => costs[String(p.id)] / p.priceMillimes);
+  const avgRatio = ratios.length ? ratios.reduce((a, b) => a + b, 0) / ratios.length : null;
   const byName = new Map(catalog.map((p) => [norm(p.name), p]));
   const byId = new Map(catalog.map((p) => [p.id, p]));
   let revenue = o.subtotalMillimes;
@@ -57,10 +67,11 @@ export function toProfitOrder(
   let box1kg = 0;
   let box500g = 0;
   let kept = 0;
+  let estimated = false;
 
   // Le coût se cherche par identifiant, puis par NOM : une ancienne
   // commande peut garder l'identifiant d'une fiche produit refaite depuis.
-  const addCost = (id: number | undefined, kg: number, name: string) => {
+  const addCost = (id: number | undefined, kg: number, name: string, lineRevenue: number) => {
     let perKg = id === undefined ? undefined : costs[String(id)];
     if (perKg === undefined) {
       const same = byName.get(norm(name));
@@ -68,9 +79,19 @@ export function toProfitOrder(
     }
     // Produit qui n'existe plus dans le catalogue : coût saisi par son nom.
     if (perKg === undefined) perKg = costs[`name:${norm(name)}`];
+    if (perKg === undefined && name === IMPORT_ITEM_NAME && avgRatio !== null) {
+      estimated = true;
+      if (cost !== null) cost += Math.round(lineRevenue * avgRatio);
+      return;
+    }
     if (perKg === undefined) {
-      cost = null;
-      uncosted?.set(name, (uncosted.get(name) ?? 0) + 1);
+      if (fallbackRate !== null) {
+        estimated = true;
+        if (cost !== null) cost += Math.round(lineRevenue * fallbackRate);
+      } else {
+        cost = null;
+        uncosted?.set(name, (uncosted.get(name) ?? 0) + 1);
+      }
     } else if (cost !== null) cost += Math.round(perKg * kg);
   };
   const addBoxes = (kg: number, times: number) => {
@@ -91,7 +112,7 @@ export function toProfitOrder(
           continue;
         }
         lineKept++;
-        addCost(id, kg * qty, c.name);
+        addCost(id, kg * qty, c.name, Math.round((it.qty * it.unitPriceMillimes) / it.contents.length));
         addBoxes(kg, qty);
       }
       kept += lineKept;
@@ -103,7 +124,7 @@ export function toProfitOrder(
       continue;
     }
     kept++;
-    addCost(it.productId ?? undefined, kg * qty, it.name);
+    addCost(it.productId ?? undefined, kg * qty, it.name, it.qty * it.unitPriceMillimes);
     addBoxes(kg, qty);
   }
 
@@ -117,6 +138,7 @@ export function toProfitOrder(
     productCostMillimes: cost,
     boxes: { box1kg, box500g },
     adLabel: o.adLabel ?? null,
+    costEstimated: estimated,
   };
 }
 
@@ -183,6 +205,7 @@ async function fetchDatedProfitOrders(
       settings.productCosts,
       excluded,
       uncosted,
+      settings.costRateHypothesis,
     );
     if (o) out.push({ day: tunisDay(new Date(r.createdAt)), order: o });
   }

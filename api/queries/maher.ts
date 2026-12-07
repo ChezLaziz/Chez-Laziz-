@@ -165,6 +165,8 @@ async function buildContext(period: Period) {
       catalog,
       settings.productCosts,
       excluded,
+      undefined,
+      settings.costRateHypothesis,
     );
     if (!po) continue;
     const created = new Date(r.createdAt);
@@ -352,6 +354,8 @@ async function orderBreakdown(id: number, adPerOrderMillimes: number | null) {
     catalog,
     settings.productCosts,
     excludedIds(settings, catalog),
+    undefined,
+    settings.costRateHypothesis,
   );
   const h = buildHistories(all, forcedIds).get(id);
   const pk = settings.packaging;
