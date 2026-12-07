@@ -51,6 +51,36 @@ export const DELIVERY_REGION = "Toute la Tunisie";
 export const DELIVERY_TIME_LABEL = "24h";
 export const DELIVERY_METHOD_LABEL = "Livraison à domicile (porte-à-porte)";
 
+// ---- Minimum de commande et cadeau ----
+//
+// Une commande du site coûte en moyenne ~12 DT de publicité, plus 2,6 DT
+// d'emballage. En dessous de 25 DT de makroudh, elle ne rembourse même pas
+// ce qu'elle a coûté pour arriver : 12 % des commandes du site d'août à
+// décembre 2026 étaient dans ce cas. Les commandes prises au téléphone ne
+// sont pas concernées (pas de pub derrière).
+export const MIN_ORDER_SUBTOTAL_MILLIMES = 25000;
+/** À partir de ce montant de makroudh, 1 kg aux dattes est offert : il
+ * coûte ~4,5 DT et pousse les paniers de 60–80 DT vers le haut, là où la
+ * marge couvre largement la pub. */
+export const GIFT_THRESHOLD_MILLIMES = 80000;
+export const GIFT_PRODUCT_NAME = "Makroudh Laziz aux Dattes";
+export const GIFT_WEIGHT_KG = 1 as const;
+
+export function orderGiftEarned(subtotalMillimes: number): boolean {
+  return subtotalMillimes >= GIFT_THRESHOLD_MILLIMES;
+}
+
+/** La ligne cadeau à ajouter à la commande (0 DT), ou null : seuil pas
+ * atteint ou produit retiré du catalogue. */
+export function giftLine(
+  subtotalMillimes: number,
+  catalog: readonly { id: number; name: string }[],
+): { kind: "product"; productId: number; name: string; weightKg: typeof GIFT_WEIGHT_KG; qty: 1; unitPriceMillimes: 0 } | null {
+  if (!orderGiftEarned(subtotalMillimes)) return null;
+  const p = catalog.find((c) => c.name === GIFT_PRODUCT_NAME);
+  return p ? { kind: "product", productId: p.id, name: p.name, weightKg: GIFT_WEIGHT_KG, qty: 1, unitPriceMillimes: 0 } : null;
+}
+
 // ---- Paiement ----
 //
 // UN SEUL MOYEN : on paie au livreur, à la porte.

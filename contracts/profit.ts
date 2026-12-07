@@ -223,6 +223,28 @@ export type ProfitOrder = {
   costEstimated?: boolean;
 };
 
+/** Emballage d'une commande : boîtes, sticker, sachets, bordereau, carte. */
+export function orderPackagingMillimes(o: ProfitOrder, s: ProfitSettings): number {
+  const pk = s.packaging;
+  return (
+    o.boxes.box1kg * (pk.box1kg ?? 0) +
+    o.boxes.box500g * (pk.box500g ?? 0) +
+    (o.boxes.box1kg + o.boxes.box500g) * ((pk.sticker ?? 0) + (pk.bag ?? 0) + (pk.outerBag ?? 0)) +
+    (pk.label ?? 0) +
+    (pk.card ?? 0)
+  );
+}
+
+/** Ce que la commande laisse AVANT la pub : ventes − matière − emballage.
+ * C'est la valeur de l'achat envoyée à Meta : avec l'enchère « valeur la
+ * plus élevée », Meta apprend à chercher les commandes RENTABLES, pas
+ * seulement les gros paniers (1 kg de fruits secs à 28 DT laisse ~10 DT,
+ * 1 kg à la fraise à 22 DT en laisse ~16). null = un coût manque. */
+export function orderMarginMillimes(o: ProfitOrder, s: ProfitSettings): number | null {
+  if (o.productCostMillimes === null) return null;
+  return Math.max(0, o.subtotalMillimes - o.productCostMillimes - orderPackagingMillimes(o, s));
+}
+
 export type ProfitMissing =
   | "depense_pub"
   | "taux_aed"

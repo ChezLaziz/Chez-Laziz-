@@ -1,4 +1,5 @@
 import { CUSTOM_PACK_SIZE } from "./packs";
+import { MIN_ORDER_SUBTOTAL_MILLIMES } from "./shop";
 
 /** Les seuls refus que le serveur explique au client.
  *
@@ -24,6 +25,7 @@ export const ORDER_ERROR = {
   customPackTaille: "CL_custom_pack_taille",
   delegationHorsGouvernorat: "CL_delegation_hors_gouvernorat",
   tropDeRequetes: "CL_trop_de_requetes",
+  minimumCommande: "CL_minimum_commande",
 } as const;
 
 export type OrderErrorToken = (typeof ORDER_ERROR)[keyof typeof ORDER_ERROR];
@@ -48,6 +50,10 @@ const MESSAGES: Record<OrderErrorToken, { fr: string; ar: string }> = {
   [ORDER_ERROR.tropDeRequetes]: {
     fr: "Trop de demandes en même temps. Patientez quelques secondes et réessayez.",
     ar: "طلبات كثيرة في نفس الوقت. استنّوا شويّة وأعيدوا المحاولة.",
+  },
+  [ORDER_ERROR.minimumCommande]: {
+    fr: `Commande minimum : ${MIN_ORDER_SUBTOTAL_MILLIMES / 1000} DT de makroudh (hors livraison).`,
+    ar: `أقل طلبية: ${MIN_ORDER_SUBTOTAL_MILLIMES / 1000} د.ت مقروض (بدون التوصيل).`,
   },
 };
 
