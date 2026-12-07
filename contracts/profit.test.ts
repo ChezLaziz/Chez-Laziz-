@@ -3,6 +3,7 @@ import {
   adSpendForPeriod,
   computeProfit,
   daysBetween,
+  orderMarginMillimes,
   parseProfitSettings,
   type AdSpendEntry,
   type ProfitOrder,
@@ -205,5 +206,18 @@ describe("prévision et rentabilité par pub", () => {
     expect(a).toMatchObject({ delivered: 16, returned: 4, pending: 1, spendMillimes: 80000 });
     expect(a.costPerDeliveredMillimes).toBe(5000);
     expect(a.profitMillimes).toBe(a.contributionMillimes! - 80000);
+  });
+});
+
+describe("orderMarginMillimes — la valeur d'achat envoyée à Meta", () => {
+  it("ventes − matière − emballage", () => {
+    // 50 − 20 − (0,6 + 0,1 + 0,05 + 0,05 + 0,15 + 0,05) = 29 DT
+    expect(orderMarginMillimes(order({}), FULL)).toBe(29000);
+  });
+  it("null si un coût manque, jamais le chiffre d'affaires brut", () => {
+    expect(orderMarginMillimes(order({ productCostMillimes: null }), FULL)).toBeNull();
+  });
+  it("jamais négative", () => {
+    expect(orderMarginMillimes(order({ subtotalMillimes: 5000 }), FULL)).toBe(0);
   });
 });
