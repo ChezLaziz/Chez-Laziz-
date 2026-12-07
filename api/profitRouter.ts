@@ -75,7 +75,7 @@ export const profitRouter = createRouter({
           carrierFeeMillimes: z.object({ tpe: millimes, jetpack: millimes, autre: millimes }),
           returnFeeMillimes: millimes,
           packaging: z.object({ box1kg: millimes, box500g: millimes, sticker: millimes, bag: millimes, outerBag: millimes, label: millimes, card: millimes }),
-          productCosts: z.record(z.string().regex(/^\d+$/), z.number().int().min(0).max(100_000_000)),
+          productCosts: z.record(z.string().regex(/^(\d+|name:.{1,120})$/), z.number().int().min(0).max(100_000_000)),
           excludedProductIds: z.array(z.number().int()).max(500).nullable(),
           dailyCharges: z.object({ chef: millimes, confirmation: millimes, other: millimes }),
           costRateHypothesis: z.number().min(0).max(1).nullable(),
