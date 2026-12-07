@@ -170,6 +170,9 @@ export type MetaPurchaseEvent = {
    * InitiateCheckout et Lead côté navigateur — un entonnoir qui change
    * d'unité en cours de route n'apprend rien de juste à Meta. */
   subtotalMillimes: number;
+  /** Valeur annoncée à Meta si elle diffère du sous-total : pour Purchase,
+   * la marge avant pub (voir metaPurchaseValueMillimes). */
+  valueMillimes?: number;
   contentIds: string[];
   /** Quantité par référence, dans le même ordre que contentIds. Absent =
    * une unité chacune. */
@@ -298,7 +301,7 @@ async function envoyer(
         },
         custom_data: {
           currency: "TND",
-          value: ev.subtotalMillimes / 1000,
+          value: (ev.valueMillimes ?? ev.subtotalMillimes) / 1000,
           content_type: "product",
           content_ids: ev.contentIds,
           contents: ev.contentIds.map((id, i) => ({ id, quantity: ev.quantities?.[i] ?? 1 })),
