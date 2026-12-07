@@ -13,6 +13,7 @@ import {
   parseProfitSettings,
   withOwnerDefaults,
   IMPORT_ITEM_NAME,
+  SALARIES_START,
   daysBetween,
   type AdSpendEntry,
   type ProfitOrder,
@@ -238,7 +239,8 @@ async function monthlyStatement(
   const today = tunisDay(new Date());
   // Les salaires commencent le jour de la PREMIÈRE commande, pas le 1er du
   // mois : avant, la boutique n'existait pas encore.
-  const firstDay = all.map((x) => x.day).sort()[0] ?? today;
+  const firstOrder = all.map((x) => x.day).sort()[0] ?? today;
+  const firstDay = firstOrder > SALARIES_START ? firstOrder : SALARIES_START;
   return Array.from(byMonth.keys())
     .sort()
     .reverse()
@@ -246,7 +248,9 @@ async function monthlyStatement(
       const [y, mo] = month.split("-").map(Number);
       const last = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10);
       const from = `${month}-01` < firstDay ? firstDay : `${month}-01`;
-      const days = daysBetween(from, last < today ? last : today);
+      const end = last < today ? last : today;
+      // Mois d'avant l'équipe (août) : ni salaires ni pub, seulement ses colis.
+      const days = from > end ? [] : daysBetween(from, end);
       const r = computeProfit(byMonth.get(month)!, settings, entries, days, rate);
       return { month, days: days.length, counts: r.counts, realised: r.realised, expected: r.expected, adSpend: r.adSpend };
     });
