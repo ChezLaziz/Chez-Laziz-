@@ -76,6 +76,10 @@ export const EMPTY_PROFIT_SETTINGS: ProfitSettings = {
  * jour au lieu d'afficher « à saisir » partout. Une valeur enregistrée
  * l'emporte toujours. Pas de coût de makroudh ici : ce fichier part dans le
  * site public. */
+/** Nom des lignes importées d'un transporteur qu'on n'a pas pu rattacher au
+ * catalogue : coût matière estimé au ratio moyen coût/prix du catalogue. */
+export const IMPORT_ITEM_NAME = "Makroudh (import transporteur)";
+
 export const OWNER_DEFAULTS = {
   aedToTndMillimes: 985,
   carrierFeeMillimes: { tpe: 8000, jetpack: 8000, autre: 8000 },
