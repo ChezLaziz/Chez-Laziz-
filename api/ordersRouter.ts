@@ -4,6 +4,9 @@ import { reconcileCarriers } from "./queries/carrierReconcile";
 import { delegationsForGovernorate, governorateKey } from "@contracts/delegations";
 import { allDelegations, findDelegation } from "./queries/delegations";
 import { noterAccordOffres } from "./queries/offres";
+import { addCredit, phoneStats, readCredits } from "./queries/parrainage";
+import { parrainageLine, parrainageValide } from "@contracts/parrainage";
+import { tunisianLocalPhone } from "@contracts/phone";
 import { createRouter, publicQuery } from "./middleware";
 import {
   listOrders,
@@ -232,6 +235,8 @@ export const ordersRouter = createRouter({
         // commande. Voir contracts/offres.ts.
         offresWhatsApp: z.boolean().optional(),
         lang: z.enum(["fr", "ar"]).optional(),
+        // « Jib sa7bek » : le numéro de l'amie qui a recommandé la boutique.
+        parrainPhone: z.string().max(30).optional(),
       }),
     )
     .mutation(async ({ input, ctx }) => {
@@ -257,6 +262,32 @@ export const ordersRouter = createRouter({
       // le bénéfice compte sa matière. Rien si le produit est indisponible.
       const gift = giftLine(subtotalMillimes, catalog);
       if (gift) items.push(gift);
+      // Parrainage (contracts/parrainage.ts). Jamais bloquant : une panne ici
+      // ne coûte qu'un cadeau, jamais la commande.
+      const local = tunisianLocalPhone(input.phone);
+      const parrain = input.parrainPhone ? tunisianLocalPhone(input.parrainPhone) : null;
+      let creditUtilise = false;
+      let parrainCredite: string | null = null;
+      if (local) {
+        try {
+          const cadeau = parrainageLine(catalog);
+          const credits = await readCredits();
+          if (cadeau && (credits[local] ?? 0) > 0) {
+            items.push(cadeau);
+            creditUtilise = true;
+          }
+          if (cadeau && parrain && parrain !== local) {
+            const moi = await phoneStats(local);
+            const lui = await phoneStats(parrain);
+            if (parrainageValide({ client: local, parrain, clientADejaCommande: moi.commandes > 0, parrainLivre: lui.livrees > 0 })) {
+              items.push({ ...cadeau });
+              parrainCredite = parrain;
+            }
+          }
+        } catch (err) {
+          console.error("[parrainage] ignoré :", err instanceof Error ? err.message : err);
+        }
+      }
       const deliveryFeeMillimes = DELIVERY_FEE_MILLIMES;
       const totalMillimes = subtotalMillimes + deliveryFeeMillimes;
 
@@ -313,6 +344,12 @@ export const ordersRouter = createRouter({
         // perdait tous en silence. Voir contracts/metaSignals.ts.
         ...metaSignalsForOrder(signals),
       });
+      // Les crédits ne bougent que pour une commande VRAIMENT créée : un
+      // double clic rejoué ne consomme ni ne donne un second cadeau.
+      if (order && !("rejouee" in order && order.rejouee) && local) {
+        if (creditUtilise) void addCredit(local, -1).catch(() => {});
+        if (parrainCredite) void addCredit(parrainCredite, 1).catch(() => {});
+      }
       // L'accord pour les offres, s'il a été donné. Noté même sur une
       // commande rejouée (l'opération ne change rien la seconde fois), sans
       // attendre, et sans jamais faire échouer la commande : une cliente ne

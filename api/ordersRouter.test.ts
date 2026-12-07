@@ -21,6 +21,12 @@ const noterAccordOffres = vi.fn<(phone: string, orderId: number, lang: "fr" | "a
 );
 
 vi.mock("./queries/products", () => ({ listAvailableProducts }));
+const parrainage = vi.hoisted(() => ({
+  readCredits: vi.fn(async (): Promise<Record<string, number>> => ({})),
+  phoneStats: vi.fn<(p: string) => Promise<{ commandes: number; livrees: number }>>(async () => ({ commandes: 0, livrees: 0 })),
+  addCredit: vi.fn<(p: string, d: number) => Promise<boolean>>(async () => true),
+}));
+vi.mock("./queries/parrainage", () => parrainage);
 // Ces tests portent sur le calcul des prix, pas sur le minimum ni le cadeau
 // (testés dans contracts/shop.test.ts et plus bas) : neutralisés ici.
 const regles = vi.hoisted(() => ({ min: 0, cadeau: false }));
@@ -749,5 +755,33 @@ describe("orders.create — minimum de commande et cadeau", () => {
     const envoye = createOrder.mock.calls[0][0] as { items: { productId?: number; unitPriceMillimes: number; weightKg: number }[]; subtotalMillimes: number };
     expect(envoye.subtotalMillimes).toBe(80000);
     expect(envoye.items).toContainEqual(expect.objectContaining({ productId: 77, weightKg: 1, unitPriceMillimes: 0 }));
+  });
+});
+
+describe("orders.create — parrainage (jib sa7bek)", () => {
+  const CAT = () => [...CATALOG, { id: 77, name: "Makroudh Laziz aux Dattes", priceMillimes: 9000, available: true }];
+  it("nouvelle cliente + amie livrée : 500 g offerts, et un 500 g mis de côté pour l'amie", async () => {
+    listAvailableProducts.mockResolvedValue(CAT());
+    parrainage.phoneStats.mockImplementation(async (p: string) => (p === "98111222" ? { commandes: 2, livrees: 1 } : { commandes: 0, livrees: 0 }));
+    await caller.create({ ...baseInput, parrainPhone: "98 111 222" });
+    const envoye = createOrder.mock.calls[0][0] as { items: { productId?: number; weightKg: number; unitPriceMillimes: number }[] };
+    expect(envoye.items).toContainEqual(expect.objectContaining({ productId: 77, weightKg: 0.5, unitPriceMillimes: 0 }));
+    expect(parrainage.addCredit).toHaveBeenCalledWith("98111222", 1);
+  });
+  it("une cliente qui a déjà commandé n'a rien, l'amie non plus", async () => {
+    listAvailableProducts.mockResolvedValue(CAT());
+    parrainage.phoneStats.mockImplementation(async () => ({ commandes: 1, livrees: 1 }));
+    await caller.create({ ...baseInput, parrainPhone: "98111222" });
+    const envoye = createOrder.mock.calls[0][0] as { items: { productId?: number }[] };
+    expect(envoye.items.some((i) => i.productId === 77)).toBe(false);
+    expect(parrainage.addCredit).not.toHaveBeenCalled();
+  });
+  it("l'amie recommande à son tour : son 500 g en attente part avec sa commande", async () => {
+    listAvailableProducts.mockResolvedValue(CAT());
+    parrainage.readCredits.mockResolvedValueOnce({ "23691039": 1 });
+    await caller.create({ ...baseInput });
+    const envoye = createOrder.mock.calls[0][0] as { items: { productId?: number; weightKg: number }[] };
+    expect(envoye.items).toContainEqual(expect.objectContaining({ productId: 77, weightKg: 0.5 }));
+    expect(parrainage.addCredit).toHaveBeenCalledWith("23691039", -1);
   });
 });
