@@ -16,7 +16,6 @@ const FULL: ProfitSettings = {
   packaging: { box1kg: 600, box500g: 300, sticker: 100, bag: 50, outerBag: 50, label: 150, card: 50 },
   productCosts: {},
   excludedProductIds: null,
-  dailyCharges: { chef: 0, confirmation: 0, other: 0 },
   costRateHypothesis: null,
 };
 
