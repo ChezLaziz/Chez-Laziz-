@@ -8,6 +8,7 @@ import type { OrderItem } from "../queries/orders";
 import { markMetaPurchaseReported, unmarkMetaPurchaseReported, updateOrderStatus } from "../queries/orders";
 import { sendMetaPurchaseEvent, shouldReportMetaPurchase } from "./metaConversionsApi";
 import { metaContentId } from "@contracts/metaContentId";
+import { metaPurchaseValueMillimes } from "../queries/profit";
 import { refreshKitchenBoard, refreshKitchenBoardSoon } from "./telegramKitchen";
 
 export type OrderStatus = "nouvelle" | "en_preparation" | "prete" | "terminee" | "annulee";
@@ -42,6 +43,7 @@ export async function maybeReportMetaPurchase(order: {
   phone: string;
   /** Hors livraison — voir l'appel à sendMetaPurchaseEvent plus bas. */
   subtotalMillimes: number;
+  deliveryFeeMillimes?: number;
   items: string;
   paymentMethod: "cod" | "d17";
   status: "nouvelle" | "en_preparation" | "prete" | "terminee" | "annulee";
@@ -63,6 +65,9 @@ export async function maybeReportMetaPurchase(order: {
   } catch {
     // ignore — contentIds vides plutôt que de bloquer l'envoi
   }
+  // La MARGE, pas le chiffre d'affaires : l'enchère à la valeur apprend
+  // ainsi à chercher les commandes qui rapportent (voir orderMarginMillimes).
+  const valueMillimes = await metaPurchaseValueMillimes(order);
   void sendMetaPurchaseEvent({
     signals: {
       fbc: order.metaFbc,
@@ -81,6 +86,7 @@ export async function maybeReportMetaPurchase(order: {
     // InitiateCheckout et Lead côté navigateur : sans quoi l'entonnoir
     // change d'unité en cours de route.
     subtotalMillimes: order.subtotalMillimes,
+    valueMillimes,
     // Une ligne sans référence rendait une chaîne VIDE, qui partait telle
     // quelle dans content_ids : Meta la signalait comme référence invalide
     // sur chaque commande contenant une vieille ligne sans `kind`.
