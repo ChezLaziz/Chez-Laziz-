@@ -325,9 +325,8 @@ function Fold({ title, summary, children }: { title: string; summary: string; ch
 
 const GAIN = 'font-bold text-[#15803d]'
 const LOSS = 'font-bold text-[#b91c1c]'
-/** Une dépense normale (pub, matière…) : orange. Le rouge est
- * réservé à la PERTE, le vert au gain. */
-const COST = 'font-bold text-[#ea580c]'
+/** Toute somme négative (dépense ou perte) : rouge ; positive : vert. */
+const COST = LOSS
 const tone = (m: number) => (m < 0 ? LOSS : m > 0 ? GAIN : 'font-semibold text-slate-400')
 
 function Money({ m, unit = true, className = '' }: { m: number | null; unit?: boolean; className?: string }) {
@@ -500,50 +499,97 @@ type MonthRow = {
 const MONTHS_FR = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.']
 
 /** Depuis la première commande, un mois par ligne, même calcul que le
- * compte de résultat. */
+ * compte de résultat. Tout est calculé à chaque ouverture : commandes,
+ * transporteurs et pub Meta. Ligne Total = somme de chaque colonne. */
+const MONTH_COLS: { key: string; label: string; hint: string }[] = [
+  { key: 'delivered', label: 'Livrées', hint: 'colis reçus par le client' },
+  { key: 'returned', label: 'Retours', hint: 'colis revenus' },
+  { key: 'cancelled', label: 'Annulées', hint: 'avant expédition' },
+  { key: 'inProgress', label: 'En cours', hint: 'pas encore livrées' },
+  { key: 'revenue', label: 'Ventes', hint: 'makroudh livrés' },
+  { key: 'material', label: 'Matière', hint: 'coût des makroudh' },
+  { key: 'packaging', label: 'Emballage', hint: 'boîtes, sachets, carte' },
+  { key: 'returnFee', label: 'Frais retours', hint: '8 DT par retour' },
+  { key: 'beforeAd', label: 'Avant pub', hint: 'ventes − 3 colonnes' },
+  { key: 'ad', label: 'Pub Meta', hint: 'dépense réelle' },
+  { key: 'profit', label: 'Bénéfice net', hint: 'avant pub − pub' },
+]
+
 function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { name: string; lines: number }[] }) {
   if (months.length === 0) return null
-  const neg = (v: number | null) => (v === null ? <span className="text-slate-300">?</span> : v === 0 ? <span className="text-slate-300">0</span> : <span className={COST}>−{moneyAvgDT(v)}</span>)
-  const res = (v: number | null) => (v === null ? <span className="text-slate-300">?</span> : <span className={tone(v)}>{v > 0 ? '+' : ''}{signed(v)}</span>)
-  const total = months.reduce(
-    (acc, m) => {
-      const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b)
-      return {
-        revenue: acc.revenue + m.realised.revenueMillimes,
-        owner: add(acc.owner, m.realised.profitMillimes),
-        ad: add(acc.ad, m.realised.adSpendMillimes),
-        beforeAd: add(acc.beforeAd, m.realised.beforeAdMillimes),
-      }
-    },
-    { revenue: 0, owner: 0 as number | null, ad: 0 as number | null, beforeAd: 0 as number | null },
+  const sum = (get: (m: MonthRow) => number | null) =>
+    months.reduce<number | null>((acc, m) => {
+      const v = get(m)
+      return acc === null || v === null ? null : acc + v
+    }, 0)
+  const total = {
+    delivered: sum((m) => m.counts.delivered),
+    returned: sum((m) => m.counts.returned),
+    cancelled: sum((m) => m.counts.cancelledBeforeShipping),
+    inProgress: sum((m) => m.counts.inProgress),
+    revenue: sum((m) => m.realised.revenueMillimes),
+    material: sum((m) => m.realised.productCostMillimes),
+    packaging: sum((m) => m.realised.packagingMillimes),
+    returnFee: sum((m) => m.realised.returnCostMillimes),
+    beforeAd: sum((m) => m.realised.beforeAdMillimes),
+    ad: sum((m) => m.realised.adSpendMillimes),
+    profit: sum((m) => m.realised.profitMillimes),
+  }
+  const unknown = <span className="text-slate-400" title="Donnée manquante">?</span>
+  /** Une dépense : en rouge, avec le signe −. */
+  const cost = (v: number | null) =>
+    v === null ? unknown : v === 0 ? <span className="font-semibold text-slate-400">0</span> : <span className={LOSS}>−{moneyAvgDT(v)}</span>
+  /** Un résultat : vert si positif, rouge si négatif. */
+  const res = (v: number | null) =>
+    v === null ? unknown : <span className={tone(v)}>{v > 0 ? '+' : ''}{signed(v)}</span>
+  const count = (n: number | null, cls: string) => <span className={n ? cls : 'text-slate-400'}>{n ?? '?'}</span>
+  const profitCell = (v: number | null, big = false) => (
+    <span className={`inline-flex items-center justify-end gap-1.5 ${big ? 'text-[15px]' : 'text-[14px]'}`}>
+      {v !== null && v !== 0 && (
+        <span className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] text-white ${v > 0 ? 'bg-[#16a34a]' : 'bg-[#dc2626]'}`}>
+          {v > 0 ? '▲' : '▼'}
+        </span>
+      )}
+      {res(v)}
+    </span>
   )
+  const row = (r: ProfitScenario, c: MonthRow['counts']) => [
+    count(c.delivered, 'font-semibold text-[#15803d]'),
+    count(c.returned, LOSS),
+    count(c.cancelledBeforeShipping, 'text-slate-600'),
+    count(c.inProgress, 'text-slate-600'),
+    <span className="font-semibold text-slate-800">{moneyAvgDT(r.revenueMillimes)}</span>,
+    cost(r.productCostMillimes),
+    cost(r.packagingMillimes),
+    cost(r.returnCostMillimes),
+    res(r.beforeAdMillimes),
+    cost(r.adSpendMillimes),
+  ]
+  const profitBg = 'bg-slate-100'
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5">
       <h2 className="text-[15px] font-semibold text-slate-800">Relevé par mois, depuis le début</h2>
-      <p className="mt-0.5 text-[12px] text-slate-400">
-        Livré seulement. « ? » = il manque une donnée (pub du mois ou coût d'un makroudh).
+      <p className="mt-0.5 text-[12px] text-slate-500">
+        Calculé tout seul à chaque ouverture (commandes, Jetpack/TPE, pub Meta). Montants en DT. <span className="text-[#15803d]">Vert</span> = gain, <span className="text-[#b91c1c]">rouge</span> = dépense ou perte.
       </p>
       {uncosted.length > 0 && (
         <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-[12.5px] leading-snug text-amber-900">
           Ces produits n'ont pas de coût au kilo, d'où les « ? » : {uncosted.map((u) => `${u.name} (${u.lines})`).join(', ')}. Saisissez-les en bas, dans « Coût matière au kilo ».
         </p>
       )}
-      <div className="mt-3 overflow-x-auto">
-        <table className="w-full min-w-[860px] text-[13px] tabular-nums">
-          <thead>
-            <tr className="text-right text-[11px] uppercase tracking-[0.06em] text-slate-400">
-              <th className="pb-2 text-left font-medium">Mois</th>
-              <th className="pb-2 font-medium">Livrées</th>
-              <th className="pb-2 font-medium">Retours</th>
-              <th className="pb-2 font-medium">Annulées</th>
-              <th className="pb-2 font-medium">En cours</th>
-              <th className="pb-2 font-medium">Ventes</th>
-              <th className="pb-2 font-medium">Matière</th>
-              <th className="pb-2 font-medium">Emballage</th>
-              <th className="pb-2 font-medium">Retours 8 DT</th>
-              <th className="pb-2 font-medium">Avant pub</th>
-              <th className="pb-2 font-medium">Pub</th>
-              <th className="pb-2 font-medium">Bénéfice net</th>
+      <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
+        <table className="w-full min-w-[1020px] text-[13px] tabular-nums">
+          <thead className="bg-slate-50">
+            <tr className="text-right align-bottom">
+              <th className="px-3 py-2.5 text-left">
+                <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-600">Mois</span>
+              </th>
+              {MONTH_COLS.map((c) => (
+                <th key={c.key} className={`px-3 py-2.5 ${c.key === 'profit' ? profitBg : ''}`}>
+                  <span className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-700">{c.label}</span>
+                  <span className="mt-0.5 block text-[10.5px] font-normal normal-case text-slate-400">{c.hint}</span>
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -551,32 +597,30 @@ function MonthlyCard({ months, uncosted }: { months: MonthRow[]; uncosted: { nam
               const r = m.realised
               const [y, mo] = m.month.split('-').map(Number)
               return (
-                <tr key={m.month} className="border-t border-slate-100 text-right">
-                  <td className="py-2 pr-2 text-left font-medium text-slate-700">{MONTHS_FR[mo - 1]} {y}</td>
-                  <td className="py-2 text-slate-700">{m.counts.delivered}</td>
-                  <td className={`py-2 ${m.counts.returned > 0 ? LOSS : 'text-slate-300'}`}>{m.counts.returned}</td>
-                  <td className="py-2 text-slate-500">{m.counts.cancelledBeforeShipping}</td>
-                  <td className="py-2 text-slate-500">{m.counts.inProgress}</td>
-                  <td className="py-2 text-slate-800">{moneyAvgDT(r.revenueMillimes)}</td>
-                  <td className="py-2">{neg(r.productCostMillimes)}</td>
-                  <td className="py-2">{neg(r.packagingMillimes)}</td>
-                  <td className="py-2">{neg(r.returnCostMillimes)}</td>
-                  <td className="py-2">{res(r.beforeAdMillimes)}</td>
-                  <td className="py-2">{m.adSpend.nothingEntered ? <span className="text-slate-300" title="Aucune dépense pub pour ce mois">?</span> : neg(r.adSpendMillimes)}</td>
-                  <td className="py-2 text-[14px]">{res(r.profitMillimes)}</td>
+                <tr key={m.month} className="border-t border-slate-100 text-right hover:bg-slate-50/60">
+                  <td className="px-3 py-2.5 text-left font-medium text-slate-700">{MONTHS_FR[mo - 1]} {y}</td>
+                  {row(r, m.counts).map((cell, i) => (
+                    <td key={i} className="px-3 py-2.5">{cell}</td>
+                  ))}
+                  <td className={`px-3 py-2.5 ${profitBg}`}>{profitCell(r.profitMillimes)}</td>
                 </tr>
               )
             })}
           </tbody>
           <tfoot>
-            <tr className="border-t-2 border-slate-200 bg-slate-50/60 text-right font-bold">
-              <td className="py-2 pl-2 text-left text-slate-800">Total</td>
-              <td colSpan={4} />
-              <td className="py-2 text-slate-800">{moneyAvgDT(total.revenue)}</td>
-              <td colSpan={3} />
-              <td className="py-2">{res(total.beforeAd)}</td>
-              <td className="py-2">{neg(total.ad)}</td>
-              <td className="py-2 pr-2 text-[14px]">{res(total.owner)}</td>
+            <tr className="border-t-2 border-slate-300 bg-slate-50 text-right font-bold">
+              <td className="px-3 py-3 text-left text-slate-900">Total</td>
+              <td className="px-3 py-3">{count(total.delivered, 'font-bold text-[#15803d]')}</td>
+              <td className="px-3 py-3">{count(total.returned, LOSS)}</td>
+              <td className="px-3 py-3">{count(total.cancelled, 'text-slate-700')}</td>
+              <td className="px-3 py-3">{count(total.inProgress, 'text-slate-700')}</td>
+              <td className="px-3 py-3 text-slate-900">{total.revenue === null ? unknown : moneyAvgDT(total.revenue)}</td>
+              <td className="px-3 py-3">{cost(total.material)}</td>
+              <td className="px-3 py-3">{cost(total.packaging)}</td>
+              <td className="px-3 py-3">{cost(total.returnFee)}</td>
+              <td className="px-3 py-3">{res(total.beforeAd)}</td>
+              <td className="px-3 py-3">{cost(total.ad)}</td>
+              <td className="bg-slate-200/70 px-3 py-3">{profitCell(total.profit, true)}</td>
             </tr>
           </tfoot>
         </table>

@@ -20,7 +20,7 @@ import {
 } from "@contracts/profit";
 import { buildAdvice } from "@contracts/profitAdvice";
 import { RETURNED_ORDERS_KEY, parseReturnedIds } from "@contracts/customerHistory";
-import { META_SPEND_KEY, parseMetaSpend } from "@contracts/metaSpend";
+import { META_SPEND_KEY, META_SYNC_START, parseMetaSpend } from "@contracts/metaSpend";
 import { metaConfigured } from "../lib/metaAds";
 
 export function parseItems(json: string): OrderItem[] {
@@ -338,7 +338,9 @@ export async function getProfit(period: Period) {
 export function combinedAdSpend(manual: AdSpendEntry[], meta: ReturnType<typeof parseMetaSpend>): AdSpendEntry[] {
   const days = Object.keys(meta.days).sort();
   if (days.length === 0) return manual;
-  const firstMeta = days[0];
+  // Le premier passage couvre tout depuis META_SYNC_START : les jours d'avant
+  // la première pub sont connus (0 DT), pas « sans saisie ».
+  const firstMeta = days[0] < META_SYNC_START ? days[0] : META_SYNC_START;
   const currency = meta.currency === "TND" ? "TND" : "AED";
   const fromMeta: AdSpendEntry[] = [];
   for (const d of days) {

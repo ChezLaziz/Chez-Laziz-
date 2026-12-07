@@ -5,7 +5,7 @@
  * sans « act_ »). Sans elles, rien ne tourne et la saisie à la main reste. */
 
 import { readSetting, writeSetting } from "../queries/settingsStore";
-import { META_SPEND_KEY, mergeHourly, parseMetaSpend, type InsightRow } from "@contracts/metaSpend";
+import { META_SPEND_KEY, META_SYNC_START, mergeHourly, parseMetaSpend, type InsightRow } from "@contracts/metaSpend";
 import { daysBetween } from "@contracts/profit";
 
 const API = "https://graph.facebook.com/v21.0";
@@ -43,7 +43,7 @@ export async function syncMetaSpend(daysBack = 4): Promise<{ ok: boolean; error?
     // Premier passage : tout l'historique depuis le lancement.
     const first = Object.keys(store.days).length === 0;
     const until = new Date();
-    const since = new Date(first ? Date.UTC(2026, 7, 1) : until.getTime() - daysBack * 86400_000);
+    const since = new Date(first ? `${META_SYNC_START}T00:00:00Z` : until.getTime() - daysBack * 86400_000);
     const rows: InsightRow[] = [];
     // Par tranches de 30 jours : l'API refuse les fenêtres horaires trop longues.
     for (let start = since; start <= until; start = new Date(start.getTime() + 30 * 86400_000)) {
