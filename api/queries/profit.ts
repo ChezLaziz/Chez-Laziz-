@@ -45,8 +45,12 @@ export function toProfitOrder(
   catalog: CatalogRow[],
   costs: Record<string, number>,
   excluded: Set<number>,
+  /** Rempli avec le nom des produits sans coût au kilo : la page les liste
+   * pour que le trou se comble en une saisie. */
+  uncosted?: Map<string, number>,
 ): ProfitOrder | null {
-  const byName = new Map(catalog.map((p) => [p.name, p]));
+  const norm = (s: string) => s.normalize("NFC").trim().toLowerCase();
+  const byName = new Map(catalog.map((p) => [norm(p.name), p]));
   const byId = new Map(catalog.map((p) => [p.id, p]));
   let revenue = o.subtotalMillimes;
   let cost: number | null = 0;
@@ -54,10 +58,20 @@ export function toProfitOrder(
   let box500g = 0;
   let kept = 0;
 
-  const addCost = (id: number | undefined, kg: number) => {
-    const perKg = id === undefined ? undefined : costs[String(id)];
-    if (perKg === undefined) cost = null;
-    else if (cost !== null) cost += Math.round(perKg * kg);
+  // Le coût se cherche par identifiant, puis par NOM : une ancienne
+  // commande peut garder l'identifiant d'une fiche produit refaite depuis.
+  const addCost = (id: number | undefined, kg: number, name: string) => {
+    let perKg = id === undefined ? undefined : costs[String(id)];
+    if (perKg === undefined) {
+      const same = byName.get(norm(name));
+      if (same) perKg = costs[String(same.id)];
+    }
+    // Produit qui n'existe plus dans le catalogue : coût saisi par son nom.
+    if (perKg === undefined) perKg = costs[`name:${norm(name)}`];
+    if (perKg === undefined) {
+      cost = null;
+      uncosted?.set(name, (uncosted.get(name) ?? 0) + 1);
+    } else if (cost !== null) cost += Math.round(perKg * kg);
   };
   const addBoxes = (kg: number, times: number) => {
     const b = boxesFor(kg);
@@ -70,14 +84,14 @@ export function toProfitOrder(
     if (it.contents && it.contents.length > 0) {
       let lineKept = 0;
       for (const c of it.contents) {
-        const id = c.productId ?? byName.get(c.name)?.id;
+        const id = c.productId ?? byName.get(norm(c.name))?.id;
         const kg = c.weightKg ?? 0;
         if (id !== undefined && excluded.has(id)) {
           revenue -= Math.round((byId.get(id)?.priceMillimes ?? 0) * kg) * qty;
           continue;
         }
         lineKept++;
-        addCost(id, kg * qty);
+        addCost(id, kg * qty, c.name);
         addBoxes(kg, qty);
       }
       kept += lineKept;
@@ -89,7 +103,7 @@ export function toProfitOrder(
       continue;
     }
     kept++;
-    addCost(it.productId ?? undefined, kg * qty);
+    addCost(it.productId ?? undefined, kg * qty, it.name);
     addBoxes(kg, qty);
   }
 
@@ -130,6 +144,7 @@ async function fetchDatedProfitOrders(
   end: Date,
   settings: ProfitSettings,
   catalog: CatalogRow[],
+  uncosted?: Map<string, number>,
 ): Promise<{ day: string; order: ProfitOrder }[]> {
   const returnedIds = new Set(await readReturnedIds());
   const rows = await getDb()
@@ -167,6 +182,7 @@ async function fetchDatedProfitOrders(
       catalog,
       settings.productCosts,
       excluded,
+      uncosted,
     );
     if (o) out.push({ day: tunisDay(new Date(r.createdAt)), order: o });
   }
@@ -182,8 +198,14 @@ async function fetchProfitOrders(period: Period, settings: ProfitSettings, catal
 /** Relevé mois par mois depuis la première commande, avec EXACTEMENT le même
  * calcul que la page (computeProfit) : pub du mois, salaires des jours du
  * mois (jusqu'à aujourd'hui pour le mois en cours), retours, emballage. */
-async function monthlyStatement(settings: ProfitSettings, catalog: CatalogRow[], entries: AdSpendEntry[], rate: number | null) {
-  const all = await fetchDatedProfitOrders(new Date("2020-01-01T00:00:00Z"), new Date(Date.now() + 86400_000), settings, catalog);
+async function monthlyStatement(
+  settings: ProfitSettings,
+  catalog: CatalogRow[],
+  entries: AdSpendEntry[],
+  rate: number | null,
+  uncosted: Map<string, number>,
+) {
+  const all = await fetchDatedProfitOrders(new Date("2020-01-01T00:00:00Z"), new Date(Date.now() + 86400_000), settings, catalog, uncosted);
   const byMonth = new Map<string, ProfitOrder[]>();
   for (const { day, order } of all) {
     const m = day.slice(0, 7);
@@ -191,13 +213,17 @@ async function monthlyStatement(settings: ProfitSettings, catalog: CatalogRow[],
     byMonth.get(m)!.push(order);
   }
   const today = tunisDay(new Date());
+  // Les salaires commencent le jour de la PREMIÈRE commande, pas le 1er du
+  // mois : avant, la boutique n'existait pas encore.
+  const firstDay = all.map((x) => x.day).sort()[0] ?? today;
   return Array.from(byMonth.keys())
     .sort()
     .reverse()
     .map((month) => {
       const [y, mo] = month.split("-").map(Number);
       const last = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10);
-      const days = daysBetween(`${month}-01`, last < today ? last : today);
+      const from = `${month}-01` < firstDay ? firstDay : `${month}-01`;
+      const days = daysBetween(from, last < today ? last : today);
       const r = computeProfit(byMonth.get(month)!, settings, entries, days, rate);
       return { month, days: days.length, counts: r.counts, realised: r.realised, expected: r.expected, adSpend: r.adSpend };
     });
@@ -229,9 +255,17 @@ export async function getProfit(period: Period) {
   const meta = parseMetaSpend(metaRaw);
   const entries = combinedAdSpend(manual, meta);
   const report = computeProfit(profitOrders, settings, entries, daysInPeriod(period), history.rate);
-  const months = await monthlyStatement(settings, catalog, entries, history.rate);
+  const uncosted = new Map<string, number>();
+  const months = await monthlyStatement(settings, catalog, entries, history.rate, uncosted);
+  // Les pubs Meta sont rangées par IDENTIFIANT (c'est ce que porte le lien
+  // des commandes) ; on affiche leur nom.
+  const names = meta.names ?? {};
+  report.byAd = report.byAd.map((r) => ({ ...r, label: names[r.label] ?? r.label }));
   return {
     months,
+    uncosted: Array.from(uncosted.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, lines]) => ({ name, lines })),
     settings,
     entries: manual,
     meta: {

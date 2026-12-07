@@ -33,7 +33,9 @@ const day = (t: Date) => t.toISOString().slice(0, 10);
 export async function syncMetaSpend(daysBack = 4): Promise<{ ok: boolean; error?: string }> {
   if (!metaConfigured()) return { ok: false, error: "non configuré" };
   const token = encodeURIComponent(process.env.META_ACCESS_TOKEN!);
-  const store = parseMetaSpend(await readSetting(META_SPEND_KEY));
+  const stored = parseMetaSpend(await readSetting(META_SPEND_KEY));
+  // Ancienne version (pubs par nom) : on repart de zéro, par identifiant.
+  const store = stored.version === 2 ? stored : { ...stored, days: {}, names: {} };
   try {
     const acc = await get<{ timezone_name: string; currency: string }>(
       `${API}/${account()}?fields=timezone_name,currency&access_token=${token}`,
@@ -48,7 +50,7 @@ export async function syncMetaSpend(daysBack = 4): Promise<{ ok: boolean; error?
       const end = new Date(Math.min(start.getTime() + 29 * 86400_000, until.getTime()));
       const params = new URLSearchParams({
         level: "ad",
-        fields: "ad_name,spend",
+        fields: "ad_id,ad_name,spend",
         time_increment: "1",
         breakdowns: "hourly_stats_aggregated_by_advertiser_time_zone",
         time_range: JSON.stringify({ since: day(start), until: day(end) }),
@@ -64,7 +66,7 @@ export async function syncMetaSpend(daysBack = 4): Promise<{ ok: boolean; error?
     }
     const synced = daysBetween(day(since), day(until));
     const next = mergeHourly({ ...store, currency: acc.currency }, rows, acc.timezone_name, synced);
-    await writeSetting(META_SPEND_KEY, JSON.stringify({ ...next, syncedAt: new Date().toISOString(), error: null }));
+    await writeSetting(META_SPEND_KEY, JSON.stringify({ ...next, version: 2, syncedAt: new Date().toISOString(), error: null }));
     return { ok: true };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);

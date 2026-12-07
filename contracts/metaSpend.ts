@@ -13,6 +13,11 @@ export type MetaSpendStore = {
   /** jour de Tunis `YYYY-MM-DD` → nom de la pub → montant en CENTIÈMES de
    * la devise du compte. */
   days: Record<string, Record<string, number>>;
+  /** identifiant de pub → nom, pour l'affichage. */
+  names?: Record<string, string>;
+  /** 2 = pubs rangées par identifiant (le lien des commandes porte
+   * l'identifiant). Une ancienne version est resynchronisée en entier. */
+  version?: number;
   error?: string | null;
 };
 
@@ -26,6 +31,8 @@ export function parseMetaSpend(raw: string | null): MetaSpendStore {
       syncedAt: typeof v.syncedAt === "string" ? v.syncedAt : null,
       currency: typeof v.currency === "string" ? v.currency : null,
       days: v.days && typeof v.days === "object" ? v.days : {},
+      names: v.names && typeof v.names === "object" ? v.names : {},
+      version: typeof v.version === "number" ? v.version : 1,
       error: typeof v.error === "string" ? v.error : null,
     };
   } catch {
@@ -63,7 +70,7 @@ export function tunisDayOf(tz: string, day: string, hour: number): string {
 }
 
 /** Une ligne de l'API Insights (niveau pub, jour, tranche horaire). */
-export type InsightRow = { ad_name?: string; spend?: string; date_start?: string; hourly_stats_aggregated_by_advertiser_time_zone?: string };
+export type InsightRow = { ad_id?: string; ad_name?: string; spend?: string; date_start?: string; hourly_stats_aggregated_by_advertiser_time_zone?: string };
 
 /** Range des lignes horaires dans les jours de Tunis. Remplace les jours
  * touchés par la synchro (jamais d'addition sur un jour déjà compté). */
@@ -73,7 +80,7 @@ export function mergeHourly(store: MetaSpendStore, rows: InsightRow[], tz: strin
     if (!r.date_start || !r.spend) continue;
     const hour = Number((r.hourly_stats_aggregated_by_advertiser_time_zone ?? "00").slice(0, 2));
     const day = tunisDayOf(tz, r.date_start, hour);
-    const name = r.ad_name || "Sans nom";
+    const name = r.ad_id || r.ad_name || "Sans nom";
     const cents = Math.round(Number(r.spend) * 100);
     if (!Number.isFinite(cents) || cents === 0) continue;
     fresh[day] ??= {};
@@ -88,5 +95,7 @@ export function mergeHourly(store: MetaSpendStore, rows: InsightRow[], tz: strin
     if (covered.has(d)) days[d] = ads;
     else days[d] = { ...(days[d] ?? {}), ...ads };
   }
-  return { ...store, days };
+  const names = { ...(store.names ?? {}) };
+  for (const r of rows) if (r.ad_id && r.ad_name) names[r.ad_id] = r.ad_name;
+  return { ...store, days, names };
 }
