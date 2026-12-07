@@ -51,9 +51,6 @@ export type ProfitSettings = {
    * ventes ni leurs coûts n'entrent dans le bénéfice. null = jamais réglé,
    * on applique alors DEFAULT_EXCLUDED_NAMES. */
   excludedProductIds: number[] | null;
-  /** Charges fixes PAR JOUR (salaires) : comptées sur chaque jour de la
-   * période, qu'il y ait des commandes ou non. */
-  dailyCharges: { chef: number | null; confirmation: number | null; other: number | null };
   /** Hypothèse « le coût des makroudh vaut X % du prix de vente », entre 0
    * et 1. Ne sert que pour les ventes dont le produit n'a pas de coût au kilo
    * dans le catalogue. null = pas d'hypothèse. */
@@ -67,7 +64,6 @@ export const EMPTY_PROFIT_SETTINGS: ProfitSettings = {
   packaging: { box1kg: null, box500g: null, sticker: null, bag: null, outerBag: null, label: null, card: null },
   productCosts: {},
   excludedProductIds: null,
-  dailyCharges: { chef: null, confirmation: null, other: null },
   costRateHypothesis: null,
 };
 
@@ -85,7 +81,6 @@ export const OWNER_DEFAULTS = {
   carrierFeeMillimes: { tpe: 8000, jetpack: 8000, autre: 8000 },
   returnFeeMillimes: 8000,
   packaging: { box1kg: 200, box500g: 150, sticker: 350, bag: 45, outerBag: 100, label: 500, card: 200 },
-  dailyCharges: { chef: 70000, confirmation: 30000, other: 0 },
 } as const;
 
 export function withOwnerDefaults(s: ProfitSettings): ProfitSettings {
@@ -98,7 +93,6 @@ export function withOwnerDefaults(s: ProfitSettings): ProfitSettings {
     carrierFeeMillimes: pick(s.carrierFeeMillimes, d.carrierFeeMillimes),
     returnFeeMillimes: s.returnFeeMillimes ?? d.returnFeeMillimes,
     packaging: pick(s.packaging, d.packaging),
-    dailyCharges: pick(s.dailyCharges, d.dailyCharges),
   };
 }
 
@@ -180,11 +174,6 @@ export function parseProfitSettings(raw: string | null): ProfitSettings {
       excludedProductIds: Array.isArray(v.excludedProductIds)
         ? v.excludedProductIds.filter((x): x is number => typeof x === "number")
         : null,
-      dailyCharges: {
-        chef: num(v.dailyCharges?.chef),
-        confirmation: num(v.dailyCharges?.confirmation),
-        other: num(v.dailyCharges?.other),
-      },
       costRateHypothesis: rate !== null && rate <= 1 ? rate : null,
     };
   } catch {
@@ -240,8 +229,7 @@ export type ProfitMissing =
   | "frais_transporteur"
   | "frais_retour"
   | "emballage"
-  | "cout_produit"
-  | "salaires";
+  | "cout_produit";
 
 export type ProfitScenario = {
   orders: number;
@@ -261,10 +249,6 @@ export type ProfitScenario = {
   /** Ce que les ventes laissent AVANT la pub (matière, emballage, retours
    * déduits) : connu même quand la dépense pub ne l'est pas. */
   beforeAdMillimes: number | null;
-  /** Salaires et charges fixes de la période (jours × charges du jour). */
-  fixedChargesMillimes: number | null;
-  /** Ce qui reste au propriétaire : bénéfice net moins les charges fixes. */
-  ownerMillimes: number | null;
   missing: ProfitMissing[];
 };
 
@@ -338,7 +322,6 @@ export function computeScenario(
   returned: ProfitOrder[],
   s: ProfitSettings,
   ad: AdSpendForPeriod,
-  periodDayCount = 0,
 ): ProfitScenario {
   const missing = new Set<ProfitMissing>();
 
@@ -413,10 +396,6 @@ export function computeScenario(
     ? null
     : revenue + deliveryCollected - (parts as number[]).reduce((a, b) => a + b, 0);
 
-  const dc = s.dailyCharges;
-  const perDay = dc.chef === null || dc.confirmation === null ? null : dc.chef + dc.confirmation + (dc.other ?? 0);
-  if (perDay === null) missing.add("salaires");
-  const fixed = perDay === null ? null : perDay * periodDayCount;
   const profit = beforeProduct === null || productCost === null ? null : beforeProduct - productCost;
   const noAd = [carrierCost, returnCost, packaging, productCost];
   const beforeAd = noAd.some((p) => p === null)
@@ -436,8 +415,6 @@ export function computeScenario(
     beforeProductCostMillimes: beforeProduct,
     profitMillimes: profit,
     beforeAdMillimes: beforeAd,
-    fixedChargesMillimes: fixed,
-    ownerMillimes: profit === null || fixed === null ? null : profit - fixed,
     missing: Array.from(missing),
   };
 }
@@ -495,8 +472,6 @@ function blend(B: ProfitScenario, C: ProfitScenario, r: number): ProfitScenario 
     beforeProductCostMillimes: mix(B.beforeProductCostMillimes, C.beforeProductCostMillimes),
     profitMillimes: mix(B.profitMillimes, C.profitMillimes),
     beforeAdMillimes: mix(B.beforeAdMillimes, C.beforeAdMillimes),
-    fixedChargesMillimes: B.fixedChargesMillimes,
-    ownerMillimes: mix(B.ownerMillimes, C.ownerMillimes),
     missing: Array.from(new Set([...B.missing, ...C.missing])),
   };
 }
@@ -528,8 +503,8 @@ export function computeProfit(
     rate = historicalRate;
     basis = "historique";
   }
-  const B = computeScenario([...delivered, ...inProgress], returned, settings, ad, periodDays.length);
-  const C = computeScenario(delivered, [...returned, ...inProgress.map((o) => ({ ...o, shipped: true }))], settings, ad, periodDays.length);
+  const B = computeScenario([...delivered, ...inProgress], returned, settings, ad);
+  const C = computeScenario(delivered, [...returned, ...inProgress.map((o) => ({ ...o, shipped: true }))], settings, ad);
 
   return {
     counts: {
@@ -538,7 +513,7 @@ export function computeProfit(
       returned: returned.length,
       cancelledBeforeShipping: cancelledBefore.length,
     },
-    realised: computeScenario(delivered, returned, settings, ad, periodDays.length),
+    realised: computeScenario(delivered, returned, settings, ad),
     ifAllDelivered: B,
     expected: blend(B, C, rate),
     deliveryRate: rate,
@@ -625,5 +600,4 @@ export const MISSING_LABELS: Record<ProfitMissing, string> = {
   frais_retour: "le coût d'un colis retourné",
   emballage: "le prix de l'emballage (boîtes, sticker, sachets, bordereau, carte)",
   cout_produit: "le coût des makroudh",
-  salaires: "les salaires par jour",
 };
