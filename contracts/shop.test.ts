@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  giftLine,
+  GIFT_THRESHOLD_MILLIMES,
   PAYMENT_METHODS,
   ALLOWED_WEIGHTS_KG,
   isValidWeight,
@@ -137,5 +139,18 @@ describe("governorate labels", () => {
     for (const label of Object.values(GOVERNORATE_LABELS_AR)) {
       expect(TUNISIA_GOVERNORATES).not.toContain(label as never);
     }
+  });
+});
+
+describe("giftLine — 1 kg aux dattes offert", () => {
+  const catalog = [{ id: 1, name: "Makroudh Laziz aux Dattes" }, { id: 3, name: "Autre" }];
+  it("rien sous le seuil", () => {
+    expect(giftLine(GIFT_THRESHOLD_MILLIMES - 1, catalog)).toBeNull();
+  });
+  it("1 kg à 0 DT dès le seuil", () => {
+    expect(giftLine(GIFT_THRESHOLD_MILLIMES, catalog)).toEqual({ kind: "product", productId: 1, name: "Makroudh Laziz aux Dattes", weightKg: 1, qty: 1, unitPriceMillimes: 0 });
+  });
+  it("rien si le produit n'est plus au catalogue", () => {
+    expect(giftLine(GIFT_THRESHOLD_MILLIMES, [{ id: 3, name: "Autre" }])).toBeNull();
   });
 });
