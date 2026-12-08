@@ -13,6 +13,7 @@ import {
   parseProfitSettings,
   withOwnerDefaults,
   orderMarginMillimes,
+  adPerDeliveredMillimes,
   IMPORT_ITEM_NAME,
   daysBetween,
   type AdSpendEntry,
@@ -254,6 +255,28 @@ async function monthlyStatement(
 }
 
 
+/** Les 14 derniers jours, un par ligne : pub du jour, commandes du jour et
+ * ce qu'elles sont devenues. Le chiffre clé est la pub par commande livrée
+ * (adPerDeliveredMillimes). */
+async function dailyStatement(settings: ProfitSettings, catalog: CatalogRow[], entries: AdSpendEntry[], rate: number | null) {
+  const today = tunisDay(new Date());
+  const start = new Date(Date.now() - 14 * 86400_000);
+  const rows = await fetchDatedProfitOrders(start, new Date(Date.now() + 86400_000), settings, catalog);
+  const days = daysBetween(tunisDay(start), today).slice(-14);
+  return days.reverse().map((day) => {
+    const r = computeProfit(rows.filter((x) => x.day === day).map((x) => x.order), settings, entries, [day], rate);
+    return {
+      day,
+      spendMillimes: r.realised.adSpendMillimes,
+      delivered: r.counts.delivered,
+      returned: r.counts.returned,
+      inProgress: r.counts.inProgress,
+      cancelled: r.counts.cancelledBeforeShipping,
+      adPerDeliveredMillimes: adPerDeliveredMillimes(r.realised.adSpendMillimes, r.counts.delivered, r.counts.inProgress),
+    };
+  });
+}
+
 export function excludedIds(settings: ProfitSettings, catalog: CatalogRow[]): Set<number> {
   if (settings.excludedProductIds !== null) return new Set(settings.excludedProductIds);
   return new Set(catalog.filter((p) => DEFAULT_EXCLUDED_NAMES.includes(p.name)).map((p) => p.id));
@@ -281,6 +304,7 @@ export async function getProfit(period: Period) {
   const report = computeProfit(profitOrders, settings, entries, daysInPeriod(period), history.rate);
   const uncosted = new Map<string, number>();
   const months = await monthlyStatement(settings, catalog, entries, history.rate, uncosted);
+  const daily = await dailyStatement(settings, catalog, entries, history.rate);
   // Les pubs Meta sont rangées par IDENTIFIANT (c'est ce que porte le lien
   // des commandes) ; on affiche leur nom.
   const names = meta.names ?? {};
@@ -314,6 +338,7 @@ export async function getProfit(period: Period) {
   report.byAd = Array.from(merged.values()).sort((a, b) => b.placed - a.placed);
   return {
     months,
+    daily,
     uncosted: Array.from(uncosted.entries())
       .sort((a, b) => b[1] - a[1])
       .map(([name, lines]) => ({ name, lines })),
