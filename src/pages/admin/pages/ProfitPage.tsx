@@ -229,6 +229,7 @@ function ProfitBoard({
 
       <Headline report={report} balance={tq.data?.balanceMillimes ?? null} />
 
+      <DailyCard days={q.data.daily} />
       <MonthlyCard months={q.data.months} uncosted={q.data.uncosted} />
 
       <div className="grid gap-5 lg:grid-cols-5">
@@ -486,6 +487,69 @@ function Statement({ report }: { report: ProfitReport }) {
 }
 
 /* ------------------------------ Relevé par mois ------------------------------ */
+
+type DayRow = {
+  day: string
+  spendMillimes: number | null
+  delivered: number
+  returned: number
+  inProgress: number
+  cancelled: number
+  adPerDeliveredMillimes: number | null
+}
+
+/** Le tableau de bord du budget : pub par commande livrée, jour par jour.
+ * Vert sous 13 DT (on peut monter le budget), orange de 13 à 18, rouge
+ * au-dessus de 18 DT : la commande a coûté plus que ce qu'elle laisse. */
+function DailyCard({ days }: { days: DayRow[] }) {
+  if (days.length === 0) return null
+  const badge = (m: number | null) => {
+    if (m === null) return <span className="text-slate-400">—</span>
+    const cls = m > 18000 ? 'bg-[#fef2f2] text-[#b91c1c]' : m > 13000 ? 'bg-[#fff7ed] text-[#c2410c]' : 'bg-[#f0fdf4] text-[#15803d]'
+    return <span className={`inline-block rounded-lg px-2 py-0.5 font-bold ${cls}`}>{moneyAvgDT(m)}</span>
+  }
+  const fmtDay = (d: string) => {
+    const [, mo, dd] = d.split('-').map(Number)
+    return `${dd} ${MONTHS_FR[mo - 1]}`
+  }
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      <h2 className="text-[15px] font-semibold text-slate-800">Pub par commande livrée, jour par jour</h2>
+      <p className="mt-0.5 text-[12px] text-slate-500">
+        14 derniers jours. Les colis encore en route comptent à 94 %. <span className="text-[#15803d]">Vert</span> sous 13 DT : on peut monter le budget.{' '}
+        <span className="text-[#c2410c]">Orange</span> 13–18 DT : on garde. <span className="text-[#b91c1c]">Rouge</span> au-dessus de 18 DT : on baisse.
+      </p>
+      <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
+        <table className="w-full min-w-[640px] text-[13px] tabular-nums">
+          <thead className="bg-slate-50 text-right text-[11px] uppercase tracking-[0.06em] text-slate-600">
+            <tr>
+              <th className="px-3 py-2.5 text-left font-semibold">Jour</th>
+              <th className="px-3 py-2.5 font-semibold">Pub Meta</th>
+              <th className="px-3 py-2.5 font-semibold">Livrées</th>
+              <th className="px-3 py-2.5 font-semibold">En route</th>
+              <th className="px-3 py-2.5 font-semibold">Retours</th>
+              <th className="px-3 py-2.5 font-semibold">Annulées</th>
+              <th className="bg-slate-100 px-3 py-2.5 font-semibold">Pub / livrée</th>
+            </tr>
+          </thead>
+          <tbody>
+            {days.map((d) => (
+              <tr key={d.day} className="border-t border-slate-100 text-right">
+                <td className="px-3 py-2 text-left font-medium text-slate-700">{fmtDay(d.day)}</td>
+                <td className="px-3 py-2">{d.spendMillimes === null ? <span className="text-slate-400">?</span> : <span className={LOSS}>−{moneyAvgDT(d.spendMillimes)}</span>}</td>
+                <td className="px-3 py-2 font-semibold text-[#15803d]">{d.delivered}</td>
+                <td className="px-3 py-2 text-slate-600">{d.inProgress}</td>
+                <td className={`px-3 py-2 ${d.returned ? LOSS : 'text-slate-400'}`}>{d.returned}</td>
+                <td className="px-3 py-2 text-slate-500">{d.cancelled}</td>
+                <td className="bg-slate-100 px-3 py-2">{badge(d.adPerDeliveredMillimes)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
 
 type MonthRow = {
   month: string
