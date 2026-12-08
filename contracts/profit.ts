@@ -245,6 +245,22 @@ export function orderMarginMillimes(o: ProfitOrder, s: ProfitSettings): number |
   return Math.max(0, o.subtotalMillimes - o.productCostMillimes - orderPackagingMillimes(o, s));
 }
 
+/** Pub par commande LIVRÉE d'un jour, en comptant les colis encore en route
+ * à leur taux de livraison habituel (94 % en sept.–nov. 2026). C'est le
+ * chiffre qui dit s'il faut monter ou baisser le budget : au-dessus de la
+ * marge avant pub (~18 DT), chaque commande de ce jour a coûté plus qu'elle
+ * n'a laissé. null = pas de pub saisie ou rien de livrable. */
+export function adPerDeliveredMillimes(
+  spendMillimes: number | null,
+  delivered: number,
+  inProgress: number,
+  deliveryRate = 0.94,
+): number | null {
+  const attendues = delivered + inProgress * deliveryRate;
+  if (spendMillimes === null || attendues <= 0) return null;
+  return Math.round(spendMillimes / attendues);
+}
+
 export type ProfitMissing =
   | "depense_pub"
   | "taux_aed"
