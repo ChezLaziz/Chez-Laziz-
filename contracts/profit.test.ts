@@ -3,6 +3,7 @@ import {
   adSpendForPeriod,
   computeProfit,
   daysBetween,
+  adPerDeliveredMillimes,
   orderMarginMillimes,
   parseProfitSettings,
   type AdSpendEntry,
@@ -219,5 +220,16 @@ describe("orderMarginMillimes — la valeur d'achat envoyée à Meta", () => {
   });
   it("jamais négative", () => {
     expect(orderMarginMillimes(order({ subtotalMillimes: 5000 }), FULL)).toBe(0);
+  });
+});
+
+describe("adPerDeliveredMillimes", () => {
+  it("pub ÷ (livrées + 94 % des colis en route)", () => {
+    // 100 DT pour 4 livrées + 6 en route → 100 / 9,64 ≈ 10,37 DT
+    expect(adPerDeliveredMillimes(100000, 4, 6)).toBe(10373);
+  });
+  it("null sans pub ou sans rien de livrable", () => {
+    expect(adPerDeliveredMillimes(null, 3, 0)).toBeNull();
+    expect(adPerDeliveredMillimes(50000, 0, 0)).toBeNull();
   });
 });
