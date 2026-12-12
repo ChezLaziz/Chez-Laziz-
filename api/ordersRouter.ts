@@ -477,6 +477,7 @@ export const ordersRouter = createRouter({
               carrier: z.enum(["jetpack", "tpe"]),
               tracking: z.string().min(3).max(80),
               outcome: z.enum(["transit", "delivered", "paid", "returned"]),
+              amountMillimes: z.number().int().min(0).max(10_000_000).optional(),
             }),
           )
           .max(2000),

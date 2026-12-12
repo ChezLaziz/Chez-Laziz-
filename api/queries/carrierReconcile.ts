@@ -28,7 +28,27 @@ export type ReconcileLink = {
   carrier: "jetpack" | "tpe";
   tracking: string;
   outcome: CarrierOutcome;
+  /** Montant contre remboursement chez le transporteur, s'il est connu. C'est
+   * l'argent réellement encaissé : une commande modifiée au téléphone après
+   * coup (produit changé, remise) y apparaît avec son vrai prix. */
+  amountMillimes?: number;
 };
+
+/** Ramène les prix des lignes au nouveau sous-total, proportionnellement ;
+ * le reste d'arrondi va sur la première ligne payante. Les lignes offertes
+ * (0 DT) le restent. */
+export function rescaleItems(items: OrderItem[], newSubtotal: number): OrderItem[] {
+  const sum = items.reduce((s, i) => s + i.qty * i.unitPriceMillimes, 0);
+  if (sum <= 0) return items;
+  const k = newSubtotal / sum;
+  const out = items.map((i) => ({ ...i, unitPriceMillimes: Math.round(i.unitPriceMillimes * k) }));
+  const first = out.find((i) => i.unitPriceMillimes > 0);
+  if (first) {
+    const fixed = out.reduce((s, i) => s + i.qty * i.unitPriceMillimes, 0);
+    first.unitPriceMillimes += Math.round((newSubtotal - fixed) / first.qty);
+  }
+  return out;
+}
 
 export type ReconcileCreate = {
   carrier: "jetpack" | "tpe";
@@ -96,11 +116,24 @@ export const CARRIER_STATUS_LABEL: Record<CarrierOutcome, string> = {
 
 export async function reconcileCarriers(input: { link: ReconcileLink[]; create: ReconcileCreate[] }) {
   const db = getDb();
-  const out = { linked: 0, delivered: 0, paid: 0, returned: 0, created: 0, skipped: 0 };
+  const out = { linked: 0, delivered: 0, paid: 0, returned: 0, created: 0, skipped: 0, amounts: 0 };
 
   const ids = input.link.map((l) => l.id);
   const current = ids.length
-    ? await db.select({ id: orders.id, status: orders.status, paymentStatus: orders.paymentStatus, carrier: orders.carrier, trackingNumber: orders.trackingNumber }).from(orders).where(inArray(orders.id, ids))
+    ? await db
+        .select({
+          id: orders.id,
+          status: orders.status,
+          paymentStatus: orders.paymentStatus,
+          carrier: orders.carrier,
+          trackingNumber: orders.trackingNumber,
+          totalMillimes: orders.totalMillimes,
+          deliveryFeeMillimes: orders.deliveryFeeMillimes,
+          items: orders.items,
+          note: orders.note,
+        })
+        .from(orders)
+        .where(inArray(orders.id, ids))
     : [];
   const byId = new Map(current.map((o) => [o.id, o]));
 
@@ -118,6 +151,23 @@ export async function reconcileCarriers(input: { link: ReconcileLink[]; create: 
       patch.paymentStatus = "paid";
       patch.paidAt = new Date();
       out.paid++;
+    }
+    // Le montant du transporteur fait foi pour l'argent : la commande a pu
+    // changer au téléphone après avoir été passée sur le site.
+    if (l.amountMillimes !== undefined && l.amountMillimes > o.deliveryFeeMillimes && l.amountMillimes !== o.totalMillimes) {
+      const subtotal = l.amountMillimes - o.deliveryFeeMillimes;
+      let items: OrderItem[] = [];
+      try {
+        items = JSON.parse(o.items) as OrderItem[];
+      } catch {
+        items = [];
+      }
+      patch.totalMillimes = l.amountMillimes;
+      patch.subtotalMillimes = subtotal;
+      if (items.length) patch.items = JSON.stringify(rescaleItems(items, subtotal));
+      const trace = `Montant corrigé d'après ${l.carrier === "tpe" ? "TPE" : "Jetpack"} : ${o.totalMillimes / 1000} → ${l.amountMillimes / 1000} DT`;
+      patch.note = (o.note ? `${o.note}\n${trace}` : trace).slice(0, 1000);
+      out.amounts++;
     }
     {
       patch.updatedAt = new Date();
